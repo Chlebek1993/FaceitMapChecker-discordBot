@@ -40,6 +40,96 @@
     }
   }
 
+  function extractNickFromHref(href) {
+    if (typeof href !== "string") {
+      return null;
+    }
+    const match = href.match(/\/players\/([^/?#]+)/i);
+    if (!match || !match[1]) {
+      return null;
+    }
+    const nick = decodeURIComponent(match[1]).trim();
+    return nick && nick.length <= 64 ? nick : null;
+  }
+
+  function findNickInObject(value, depth = 0) {
+    if (!value || typeof value !== "object" || depth > 3) {
+      return null;
+    }
+    if (typeof value.nickname === "string") {
+      const trimmed = value.nickname.trim();
+      if (trimmed && trimmed.length <= 64 && !/\s/.test(trimmed)) {
+        return trimmed;
+      }
+    }
+    for (const key of ["user", "profile", "account", "payload", "currentUser"]) {
+      if (value[key] && typeof value[key] === "object") {
+        const nested = findNickInObject(value[key], depth + 1);
+        if (nested) {
+          return nested;
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Best-effort helper to read the logged-in FACEIT nickname from header nav links or localStorage.
+   * Never throws; returns null if unavailable.
+   */
+  function detectLoggedInFaceitNick() {
+    try {
+      const navSelectors = [
+        'header a[href*="/players/"]',
+        'nav a[href*="/players/"]',
+        '[data-testid*="user"] a[href*="/players/"]',
+        '[data-testid*="account"] a[href*="/players/"]',
+      ];
+      for (const selector of navSelectors) {
+        const el = document.querySelector(selector);
+        const nick = extractNickFromHref(el?.getAttribute("href") || el?.href);
+        if (nick) {
+          return nick;
+        }
+      }
+
+      if (window.localStorage) {
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (!key) {
+            continue;
+          }
+          const lowerKey = key.toLowerCase();
+          if (
+            !lowerKey.includes("user") &&
+            !lowerKey.includes("account") &&
+            !lowerKey.includes("profile") &&
+            !lowerKey.includes("auth") &&
+            !lowerKey.includes("session")
+          ) {
+            continue;
+          }
+          const raw = window.localStorage.getItem(key);
+          if (!raw || raw.length > 50000 || (!raw.startsWith("{") && !raw.startsWith("["))) {
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(raw);
+            const nick = findNickInObject(parsed);
+            if (nick) {
+              return nick;
+            }
+          } catch {
+            // Ignore non-JSON values.
+          }
+        }
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   function hasSessionMatch(matchId) {
     try {
       const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -65,6 +155,15 @@
           JSON.stringify(next.slice(-50))
         );
       }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+
+  function clearSessionMatches() {
+    autoAttemptedMatchIds.clear();
+    try {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
     } catch {
       // Ignore storage access errors.
     }
@@ -116,11 +215,16 @@
       : "Analizuj mapy (Discord)";
   }
 
-  function sendAnalyzeRequest(matchId, { force = false } = {}) {
+  function sendAnalyzeRequest(matchId, { detectedFaceitNick = null, force = false } = {}) {
     return new Promise((resolve) => {
       try {
+        const message = { type: "ANALYZE_MATCH", matchId, force };
+        if (detectedFaceitNick) {
+          message.detectedFaceitNick = detectedFaceitNick;
+        }
+
         chrome.runtime.sendMessage(
-          { type: "ANALYZE_MATCH", matchId, force },
+          message,
           (response) => {
             if (chrome.runtime.lastError) {
               resolve({
@@ -160,6 +264,8 @@
       return;
     }
 
+    const detectedFaceitNick = detectLoggedInFaceitNick();
+
     setLoadingState(true);
     setStatus(
       "loading",
@@ -168,7 +274,10 @@
         : `Automatyczna analiza meczu ${matchId}...`
     );
 
-    const result = await sendAnalyzeRequest(matchId, { force });
+    const result = await sendAnalyzeRequest(matchId, {
+      detectedFaceitNick,
+      force,
+    });
 
     setLoadingState(false);
 
@@ -368,10 +477,26 @@
       });
     }
 
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "FACEIT_URL_CHANGED") {
         syncWithUrl(message.url || window.location.href);
+        return false;
       }
+
+      if (message?.type === "USER_TOKEN_UPDATED") {
+        clearSessionMatches();
+        return false;
+      }
+
+      if (message?.type === "GET_MATCH_CONTEXT") {
+        sendResponse({
+          matchId: extractMatchId(window.location.href) || currentMatchId,
+          detectedFaceitNick: detectLoggedInFaceitNick(),
+        });
+        return false;
+      }
+
+      return false;
     });
 
     if (document.documentElement) {

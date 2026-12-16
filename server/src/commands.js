@@ -13,7 +13,19 @@ export const configCommand = new SlashCommandBuilder()
       .setRequired(true)
   );
 
-export const slashCommands = [configCommand.toJSON()];
+export const linkCommand = new SlashCommandBuilder()
+  .setName("link")
+  .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i generuje token do wtyczki.")
+  .addStringOption((option) =>
+    option
+      .setName("faceit_nick")
+      .setDescription("Twój dokładny nick na FACEIT")
+      .setMinLength(1)
+      .setMaxLength(64)
+      .setRequired(true)
+  );
+
+export const slashCommands = [configCommand.toJSON(), linkCommand.toJSON()];
 
 /**
  * Registers slash commands via Discord Application API (globally or per guild).
@@ -30,6 +42,6 @@ export async function registerSlashCommands(client, { guildId = null } = {}) {
   }
 
   const result = await client.application.commands.set(slashCommands);
-  console.log(`[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config.`);
+  console.log(`[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link.`);
   return result;
 }

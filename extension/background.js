@@ -4,10 +4,29 @@ const ROOM_URL_REGEX = /^https?:\/\/([^/]+\.)?faceit\.com\/.*\/room\/[^/?#]+/i;
 const FACEIT_URL_REGEX = /^https?:\/\/([^/]+\.)?faceit\.com\//i;
 
 const STORAGE_KEY = "analyzedMatches";
+const USER_TOKEN_KEY = "userToken";
 const MAX_STORED_MATCHES = 200;
 const MATCH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const inFlightRequests = new Map();
+
+async function getStoredUserToken() {
+  try {
+    const result = await chrome.storage.local.get(USER_TOKEN_KEY);
+    const token = result?.[USER_TOKEN_KEY];
+    return typeof token === "string" ? token.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+async function clearAnalyzedMatches() {
+  try {
+    await chrome.storage.local.remove(STORAGE_KEY);
+  } catch {
+    // Non-fatal if storage remove fails.
+  }
+}
 
 async function getAnalyzedMatches() {
   try {
@@ -48,14 +67,24 @@ async function markMatchAnalyzed(matchId) {
   }
 }
 
-async function postAnalyzeMatch(matchId) {
+async function postAnalyzeMatch(matchId, { detectedFaceitNick = null } = {}) {
   try {
+    const userToken = await getStoredUserToken();
+    const payload = { matchId };
+
+    if (userToken) {
+      payload.userToken = userToken;
+    }
+    if (typeof detectedFaceitNick === "string" && detectedFaceitNick.trim()) {
+      payload.detectedFaceitNick = detectedFaceitNick.trim();
+    }
+
     const response = await fetch(ANALYZE_ENDPOINT, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ matchId }),
+      body: JSON.stringify(payload),
     });
 
     let data = null;
@@ -81,7 +110,10 @@ async function postAnalyzeMatch(matchId) {
   }
 }
 
-async function handleAnalyzeMatch(matchId, { force = false } = {}) {
+async function handleAnalyzeMatch(
+  matchId,
+  { detectedFaceitNick = null, force = false } = {}
+) {
   if (!force && (await hasMatchBeenAnalyzed(matchId))) {
     return { ok: true, deduplicated: true };
   }
@@ -90,13 +122,34 @@ async function handleAnalyzeMatch(matchId, { force = false } = {}) {
     return inFlightRequests.get(matchId);
   }
 
-  const requestPromise = postAnalyzeMatch(matchId).finally(() => {
-    inFlightRequests.delete(matchId);
-  });
+  const requestPromise = postAnalyzeMatch(matchId, { detectedFaceitNick }).finally(
+    () => {
+      inFlightRequests.delete(matchId);
+    }
+  );
 
   inFlightRequests.set(matchId, requestPromise);
   return requestPromise;
 }
+
+chrome.storage.onChanged.addListener(async (changes, areaName) => {
+  if (areaName !== "local" || !changes?.[USER_TOKEN_KEY]) {
+    return;
+  }
+
+  await clearAnalyzedMatches();
+
+  try {
+    const tabs = await chrome.tabs.query({ url: "*://*.faceit.com/*" });
+    await Promise.allSettled(
+      tabs.map((tab) =>
+        tab.id ? chrome.tabs.sendMessage(tab.id, { type: "USER_TOKEN_UPDATED" }) : Promise.resolve()
+      )
+    );
+  } catch {
+    // Ignore tab query errors.
+  }
+});
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.type !== "ANALYZE_MATCH") {
@@ -109,8 +162,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
 
+  const detectedFaceitNick =
+    typeof message.detectedFaceitNick === "string"
+      ? message.detectedFaceitNick.trim()
+      : null;
   const force = Boolean(message.force);
-  handleAnalyzeMatch(matchId, { force }).then(sendResponse);
+
+  handleAnalyzeMatch(matchId, { detectedFaceitNick, force }).then(sendResponse);
 
   return true;
 });

@@ -8,6 +8,7 @@ import {
   fetchMatchTeamsAndPlayers,
   fetchPlayersStatsBatch,
 } from "./faceit.js";
+import { getUserLinkByToken, orientMatchDetailsForPlayer } from "./userLinks.js";
 
 const MATCH_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const HOST = "0.0.0.0";
@@ -36,7 +37,27 @@ app.post("/analyze-match", async (req, res) => {
     });
   }
 
-  const missingEnv = getMissingConfigVars();
+  const rawUserToken = req.body?.userToken;
+  const userToken = typeof rawUserToken === "string" ? rawUserToken.trim() : "";
+  const rawDetectedNick = req.body?.detectedFaceitNick;
+  const detectedFaceitNick =
+    typeof rawDetectedNick === "string" ? rawDetectedNick.trim() : "";
+
+  let userLink = null;
+  if (userToken) {
+    userLink = getUserLinkByToken(userToken);
+    if (!userLink) {
+      return res.status(404).json({
+        ok: false,
+        error: "Nieprawidłowy lub nieznany userToken. Użyj /link na Discordzie, aby wygenerować token.",
+      });
+    }
+  }
+
+  const targetUserId = userLink?.discordUserId || null;
+  const missingEnv = getMissingConfigVars().filter(
+    (varName) => !(targetUserId && varName === "DISCORD_CHANNEL_ID")
+  );
   if (missingEnv.length > 0) {
     return res.status(500).json({
       ok: false,
@@ -46,7 +67,12 @@ app.post("/analyze-match", async (req, res) => {
 
   try {
     const startedAt = Date.now();
-    const matchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
+    const rawMatchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
+    const { matchDetails, isUserTeamFirst } = orientMatchDetailsForPlayer(
+      rawMatchDetails,
+      [userLink?.faceitNick, detectedFaceitNick]
+    );
+
     const statsBatch = await fetchPlayersStatsBatch(
       matchDetails.players,
       config.faceitApiKey,
@@ -69,6 +95,8 @@ app.post("/analyze-match", async (req, res) => {
 
     const discordMessageId = await sendMatchEmbed({
       channelId: config.discordChannelId,
+      targetUserId,
+      isUserTeamFirst,
       matchDetails,
       analysis,
       statsMeta,
@@ -77,6 +105,8 @@ app.post("/analyze-match", async (req, res) => {
     return res.json({
       ok: true,
       matchId: matchDetails.matchId,
+      deliveryMode: targetUserId ? "dm" : "channel",
+      isUserTeamFirst,
       teams: {
         faction1: matchDetails.faction1,
         faction2: matchDetails.faction2,

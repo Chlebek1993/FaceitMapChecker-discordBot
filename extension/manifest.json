@@ -15,6 +15,10 @@
   "background": {
     "service_worker": "background.js"
   },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "FACEIT Map Analyzer (Discord)"
+  },
   "content_scripts": [
     {
       "matches": [

@@ -12,6 +12,7 @@ import {
   getSavedChannelForGuild,
   setSavedChannelForGuild,
 } from "./guildConfig.js";
+import { upsertUserLink } from "./userLinks.js";
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
@@ -31,68 +32,130 @@ client.once(Events.ClientReady, async (readyClient) => {
   }
 });
 
+async function handleConfigCommand(interaction) {
+  if (!interaction.inGuild() || !interaction.guildId) {
+    await interaction.reply({
+      content: "Komenda `/config` może być używana tylko na serwerze Discord.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const hasManageGuild = interaction.memberPermissions?.has(
+    PermissionFlagsBits.ManageGuild
+  );
+  if (!hasManageGuild) {
+    await interaction.reply({
+      content:
+        "Brak uprawnień. Wymagane uprawnienie **Zarządzanie serwerem** (Manage Server) lub **Administrator**.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  const selectedChannel = interaction.options.getChannel("channel", true);
+  if (!selectedChannel || !selectedChannel.isTextBased()) {
+    await interaction.reply({
+      content: "Wybierz poprawny kanał tekstowy.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await setSavedChannelForGuild({
+    guildId: interaction.guildId,
+    channelId: selectedChannel.id,
+    channelName: selectedChannel.name || null,
+    updatedBy: interaction.user.id,
+  });
+
+  let permissionWarning = "";
+  if (client.user && typeof selectedChannel.permissionsFor === "function") {
+    const botPerms = selectedChannel.permissionsFor(client.user);
+    const canSend = botPerms?.has([
+      PermissionFlagsBits.ViewChannel,
+      PermissionFlagsBits.SendMessages,
+    ]);
+    if (canSend === false) {
+      permissionWarning =
+        "\n⚠️ Uwaga: bot nie ma obecnie uprawnień do wyświetlania lub pisania na tym kanale.";
+    }
+  }
+
+  await interaction.reply({
+    content: `✅ Zapisano kanał analiz meczów FACEIT dla tego serwera: <#${selectedChannel.id}>.${permissionWarning}`,
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+async function handleLinkCommand(interaction) {
+  const rawNick = interaction.options.getString("faceit_nick", true);
+  const faceitNick = rawNick.trim();
+
+  if (!faceitNick) {
+    await interaction.reply({
+      content: "Podaj poprawny nick FACEIT.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const { token, isNew } = await upsertUserLink({
+    discordUserId: interaction.user.id,
+    discordUsername: interaction.user.username,
+    faceitNick,
+  });
+
+  let dmDelivered = true;
+  try {
+    await interaction.user.send({
+      content:
+        `👋 Powiązano konto Discord z nickiem FACEIT **${faceitNick}**!\n` +
+        `Tutaj będziesz otrzymywać prywatne analizy map po wejściu do lobby.\n` +
+        `Twój token parowania: \`${token}\``,
+    });
+  } catch {
+    dmDelivered = false;
+  }
+
+  const statusLine = isNew
+    ? `✅ Wygenerowano nowy token dla nicku **${faceitNick}**:`
+    : `✅ Zaktualizowano powiązanie dla nicku **${faceitNick}** (zachowano Twój token):`;
+
+  const dmNotice = dmDelivered
+    ? "📩 Wysłano testową wiadomość powitalną na Twoje DM."
+    : "⚠️ **Uwaga:** Nie udało się wysłać wiadomości testowej na DM — prawdopodobnie masz zablokowane prywatne wiadomości od członków serwera. Odblokuj DM w ustawieniach prywatności serwera, aby bot mógł wysyłać Ci analizy.";
+
+  await interaction.editReply({
+    content:
+      `${statusLine}\n` +
+      `Token: \`${token}\`\n\n` +
+      `Wklej ten token w ustawieniach wtyczki przeglądarkowej, aby otrzymywać analizy map na prywatną wiadomość.\n` +
+      `${dmNotice}`,
+  });
+}
+
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isChatInputCommand() || interaction.commandName !== "config") {
+  if (!interaction.isChatInputCommand()) {
+    return;
+  }
+
+  if (interaction.commandName !== "config" && interaction.commandName !== "link") {
     return;
   }
 
   try {
-    if (!interaction.inGuild() || !interaction.guildId) {
-      await interaction.reply({
-        content: "Komenda `/config` może być używana tylko na serwerze Discord.",
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
+    if (interaction.commandName === "config") {
+      await handleConfigCommand(interaction);
+    } else {
+      await handleLinkCommand(interaction);
     }
-
-    const hasManageGuild = interaction.memberPermissions?.has(
-      PermissionFlagsBits.ManageGuild
-    );
-    if (!hasManageGuild) {
-      await interaction.reply({
-        content: "Brak uprawnień. Wymagane uprawnienie **Zarządzanie serwerem** (Manage Server) lub **Administrator**.",
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    const selectedChannel = interaction.options.getChannel("channel", true);
-    if (!selectedChannel || !selectedChannel.isTextBased()) {
-      await interaction.reply({
-        content: "Wybierz poprawny kanał tekstowy.",
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    await setSavedChannelForGuild({
-      guildId: interaction.guildId,
-      channelId: selectedChannel.id,
-      channelName: selectedChannel.name || null,
-      updatedBy: interaction.user.id,
-    });
-
-    let permissionWarning = "";
-    if (client.user && typeof selectedChannel.permissionsFor === "function") {
-      const botPerms = selectedChannel.permissionsFor(client.user);
-      const canSend = botPerms?.has([
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-      ]);
-      if (canSend === false) {
-        permissionWarning =
-          "\n⚠️ Uwaga: bot nie ma obecnie uprawnień do wyświetlania lub pisania na tym kanale.";
-      }
-    }
-
-    await interaction.reply({
-      content: `✅ Zapisano kanał analiz meczów FACEIT dla tego serwera: <#${selectedChannel.id}>.${permissionWarning}`,
-      flags: MessageFlags.Ephemeral,
-    });
   } catch (error) {
-    console.error("[Discord] Błąd podczas obsługi /config:", error);
+    console.error(`[Discord] Błąd podczas obsługi /${interaction.commandName}:`, error);
     const errorPayload = {
-      content: "Wystąpił błąd podczas zapisywania konfiguracji kanału.",
+      content: "Wystąpił błąd podczas wykonywania komendy.",
       flags: MessageFlags.Ephemeral,
     };
 
@@ -209,11 +272,14 @@ export async function resolveTargetChannelId({ fallbackChannelId, guildId = null
 }
 
 /**
- * Sends a CS2 map veto analysis embed (TOP PICKI / NEUTRALNE / DO ZBANOWANIA) to Discord.
+ * Sends a CS2 map veto analysis embed (TOP PICKI / NEUTRALNE / DO ZBANOWANIA)
+ * directly via DM (when targetUserId is set) or to the configured Discord channel.
  */
 export async function sendMatchEmbed({
   channelId,
   guildId = null,
+  targetUserId = null,
+  isUserTeamFirst = false,
   matchDetails,
   analysis,
   statsMeta,
@@ -224,31 +290,10 @@ export async function sendMatchEmbed({
     throw error;
   }
 
-  const targetChannelId = await resolveTargetChannelId({
-    fallbackChannelId: channelId,
-    guildId,
-  });
-
-  if (!targetChannelId) {
-    const error = new Error(
-      "Nie skonfigurowano kanału Discord (użyj /config lub ustaw DISCORD_CHANNEL_ID w .env)."
-    );
-    error.statusCode = 500;
-    throw error;
-  }
-
-  const channel = await client.channels.fetch(targetChannelId);
-  if (!channel || !channel.isTextBased()) {
-    const error = new Error(
-      `Kanał Discord (${targetChannelId}) nie istnieje lub nie jest kanałem tekstowym.`
-    );
-    error.statusCode = 500;
-    throw error;
-  }
-
   const { matchId, matchUrl, game, region, competitionName, faction1, faction2 } = matchDetails;
   const team1Label = truncate(faction1.name, 18);
   const team2Label = truncate(faction2.name, 18);
+  const team1RoleSuffix = isUserTeamFirst ? " (Twoja drużyna)" : "";
 
   const metaParts = [
     `Match ID: \`${matchId}\``,
@@ -261,7 +306,7 @@ export async function sendMatchEmbed({
 
   const description =
     `${metaParts.join(" • ")}\n` +
-    `Perspektywa przewagi: **${faction1.name}** vs **${faction2.name}**`;
+    `Perspektywa przewagi: **${faction1.name}**${team1RoleSuffix} vs **${faction2.name}**`;
 
   const embed = new EmbedBuilder()
     .setColor(0xff5500)
@@ -284,7 +329,7 @@ export async function sendMatchEmbed({
         inline: false,
       },
       {
-        name: `Skład: ${team1Label}`,
+        name: `Skład: ${team1Label}${team1RoleSuffix}`,
         value: formatRosterCompact(faction1.players),
         inline: true,
       },
@@ -303,6 +348,45 @@ export async function sendMatchEmbed({
 
   if (matchUrl) {
     embed.setURL(matchUrl);
+  }
+
+  if (targetUserId) {
+    const user = await client.users.fetch(targetUserId);
+    try {
+      const dmMessage = await user.send({ embeds: [embed] });
+      return dmMessage.id;
+    } catch (error) {
+      if (error?.code === 50007) {
+        const dmError = new Error(
+          "Nie udało się wysłać analizy na DM — użytkownik ma zablokowane prywatne wiadomości od bota."
+        );
+        dmError.statusCode = 403;
+        throw dmError;
+      }
+      throw error;
+    }
+  }
+
+  const targetChannelId = await resolveTargetChannelId({
+    fallbackChannelId: channelId,
+    guildId,
+  });
+
+  if (!targetChannelId) {
+    const error = new Error(
+      "Nie skonfigurowano kanału Discord (użyj /config lub ustaw DISCORD_CHANNEL_ID w .env)."
+    );
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const channel = await client.channels.fetch(targetChannelId);
+  if (!channel || !channel.isTextBased()) {
+    const error = new Error(
+      `Kanał Discord (${targetChannelId}) nie istnieje lub nie jest kanałem tekstowym.`
+    );
+    error.statusCode = 500;
+    throw error;
   }
 
   const message = await channel.send({ embeds: [embed] });
