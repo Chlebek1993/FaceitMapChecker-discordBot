@@ -5,20 +5,22 @@
   window.__faceitDiscordAnalyzerLoaded = true;
 
   const HOST_ID = "faceit-discord-analyzer-root";
-  const ROOM_PATH_REGEX = /^\/[^/]+\/(?:cs2\/)?room\/([^/?#]+)/i;
+  const ROOM_PATH_REGEX = /\/room\/([^/?#]+)/i;
+  const SESSION_STORAGE_KEY = "faceitDiscordAnalyzerSentMatches";
 
   let currentUrl = window.location.href;
   let currentMatchId = null;
   let isLoading = false;
   let statusResetTimer = null;
 
+  const autoAttemptedMatchIds = new Set();
+
   let buttonEl = null;
   let statusEl = null;
 
   /**
-   * Extracts match_id from FACEIT room URLs:
-   * - https://www.faceit.com/<lang>/cs2/room/<matchId>(/...)
-   * - https://www.faceit.com/<lang>/room/<matchId>(/...)
+   * Extracts matchId from FACEIT room URLs containing /room/<matchId>
+   * (e.g. /pl/cs2/room/1-..., /en/cs2/room/1-..., /en/room/1-...).
    */
   function extractMatchId(urlString) {
     try {
@@ -35,6 +37,36 @@
       return decodeURIComponent(match[1]).trim() || null;
     } catch {
       return null;
+    }
+  }
+
+  function hasSessionMatch(matchId) {
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) {
+        return false;
+      }
+      const list = JSON.parse(raw);
+      return Array.isArray(list) && list.includes(matchId);
+    } catch {
+      return false;
+    }
+  }
+
+  function markSessionMatch(matchId) {
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      const next = Array.isArray(list) ? list : [];
+      if (!next.includes(matchId)) {
+        next.push(matchId);
+        window.sessionStorage.setItem(
+          SESSION_STORAGE_KEY,
+          JSON.stringify(next.slice(-50))
+        );
+      }
+    } catch {
+      // Ignore storage access errors.
     }
   }
 
@@ -84,11 +116,11 @@
       : "Analizuj mapy (Discord)";
   }
 
-  function sendAnalyzeRequest(matchId) {
+  function sendAnalyzeRequest(matchId, { force = false } = {}) {
     return new Promise((resolve) => {
       try {
         chrome.runtime.sendMessage(
-          { type: "ANALYZE_MATCH", matchId },
+          { type: "ANALYZE_MATCH", matchId, force },
           (response) => {
             if (chrome.runtime.lastError) {
               resolve({
@@ -109,31 +141,63 @@
     });
   }
 
+  async function runAnalysis(matchId, { force = false } = {}) {
+    if (!matchId) {
+      if (force) {
+        setStatus("error", "Nie wykryto match_id w adresie URL.");
+      }
+      return;
+    }
+
+    if (!force) {
+      if (autoAttemptedMatchIds.has(matchId) || hasSessionMatch(matchId)) {
+        return;
+      }
+      autoAttemptedMatchIds.add(matchId);
+    }
+
+    if (isLoading && !force) {
+      return;
+    }
+
+    setLoadingState(true);
+    setStatus(
+      "loading",
+      force
+        ? `Wysyłanie meczu ${matchId}...`
+        : `Automatyczna analiza meczu ${matchId}...`
+    );
+
+    const result = await sendAnalyzeRequest(matchId, { force });
+
+    setLoadingState(false);
+
+    if (result.ok) {
+      markSessionMatch(matchId);
+
+      if (result.deduplicated) {
+        setStatus("success", "Mecz był już wcześniej wysłany na Discord.");
+        return;
+      }
+
+      const playersCount = result.data?.playersCount;
+      const suffix = typeof playersCount === "number" ? ` (${playersCount} graczy)` : "";
+      setStatus("success", `Wysłano na Discord!${suffix}`);
+    } else {
+      if (!force) {
+        autoAttemptedMatchIds.delete(matchId);
+      }
+      setStatus("error", result.error || "Wystąpił błąd podczas analizy meczu.");
+    }
+  }
+
   async function handleAnalyzeClick() {
     if (isLoading) {
       return;
     }
 
     const matchId = extractMatchId(window.location.href) || currentMatchId;
-    if (!matchId) {
-      setStatus("error", "Nie wykryto match_id w adresie URL.");
-      return;
-    }
-
-    setLoadingState(true);
-    setStatus("loading", `Wysyłanie meczu ${matchId}...`);
-
-    const result = await sendAnalyzeRequest(matchId);
-
-    setLoadingState(false);
-
-    if (result.ok) {
-      const playersCount = result.data?.playersCount;
-      const suffix = typeof playersCount === "number" ? ` (${playersCount} graczy)` : "";
-      setStatus("success", `Wysłano na Discord!${suffix}`);
-    } else {
-      setStatus("error", result.error || "Wystąpił błąd podczas analizy meczu.");
-    }
+    await runAnalysis(matchId, { force: true });
   }
 
   function createWidget() {
@@ -283,8 +347,11 @@
     currentMatchId = detectedMatchId;
     mountWidget();
 
-    if (matchChanged && !isLoading) {
-      setStatus(null, "");
+    if (matchChanged) {
+      if (!isLoading) {
+        setStatus(null, "");
+      }
+      void runAnalysis(detectedMatchId, { force: false });
     }
   }
 
@@ -307,6 +374,18 @@
       }
     });
 
+    if (document.documentElement) {
+      const observer = new MutationObserver(() => {
+        if (window.location.href !== currentUrl) {
+          syncWithUrl(window.location.href);
+        }
+      });
+      observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+      });
+    }
+
     // Polling fallback handles MAIN-world history.pushState/replaceState across Chrome & Opera.
     setInterval(() => {
       if (window.location.href !== currentUrl) {
@@ -314,7 +393,7 @@
       } else if (currentMatchId && !document.getElementById(HOST_ID)) {
         mountWidget();
       }
-    }, 500);
+    }, 400);
   }
 
   if (document.readyState === "loading") {

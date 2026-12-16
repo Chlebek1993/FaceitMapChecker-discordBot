@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "description": "Wykrywa ID meczu w pokoju FACEIT i wysyła je do lokalnego serwera analizy map oraz bota Discord.",
   "permissions": [
-    "scripting"
+    "scripting",
+    "storage"
   ],
   "host_permissions": [
     "*://*.faceit.com/*",
@@ -17,8 +18,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.faceit.com/*/cs2/room/*",
-        "*://*.faceit.com/*/room/*"
+        "*://*.faceit.com/*"
       ],
       "js": [
         "content.js"
