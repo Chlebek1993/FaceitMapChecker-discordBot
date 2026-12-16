@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "FACEIT Map Analyzer (Discord)",
+  "version": "1.0.0",
+  "description": "Wykrywa ID meczu w pokoju FACEIT i wysyła je do lokalnego serwera analizy map oraz bota Discord.",
+  "permissions": [
+    "scripting"
+  ],
+  "host_permissions": [
+    "*://*.faceit.com/*",
+    "http://localhost:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.faceit.com/*/cs2/room/*",
+        "*://*.faceit.com/*/room/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
