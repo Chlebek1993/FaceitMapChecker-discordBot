@@ -1,4 +1,4 @@
-const BACKEND_URL = "http://localhost:3000";
+const BACKEND_URL = "https://faceit.stardle.pl";
 const ANALYZE_ENDPOINT = `${BACKEND_URL.replace(/\/+$/, "")}/analyze-match`;
 const ROOM_URL_REGEX = /^https?:\/\/([^/]+\.)?faceit\.com\/[^/]+\/(?:cs2\/)?room\/[^/?#]+/i;
 const FACEIT_URL_REGEX = /^https?:\/\/([^/]+\.)?faceit\.com\//i;

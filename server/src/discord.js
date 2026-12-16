@@ -1,4 +1,17 @@
-import { Client, EmbedBuilder, Events, GatewayIntentBits } from "discord.js";
+import {
+  Client,
+  EmbedBuilder,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  PermissionFlagsBits,
+} from "discord.js";
+import { registerSlashCommands } from "./commands.js";
+import {
+  getDefaultSavedChannel,
+  getSavedChannelForGuild,
+  setSavedChannelForGuild,
+} from "./guildConfig.js";
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
@@ -7,9 +20,88 @@ const client = new Client({
 let ready = false;
 let loginPromise = null;
 
-client.once(Events.ClientReady, (readyClient) => {
+client.once(Events.ClientReady, async (readyClient) => {
   ready = true;
   console.log(`[Discord] Zalogowano jako ${readyClient.user.tag}`);
+
+  try {
+    await registerSlashCommands(readyClient);
+  } catch (error) {
+    console.warn("[Discord] Nie udało się zarejestrować slash komend:", error.message);
+  }
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  if (!interaction.isChatInputCommand() || interaction.commandName !== "config") {
+    return;
+  }
+
+  try {
+    if (!interaction.inGuild() || !interaction.guildId) {
+      await interaction.reply({
+        content: "Komenda `/config` może być używana tylko na serwerze Discord.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const hasManageGuild = interaction.memberPermissions?.has(
+      PermissionFlagsBits.ManageGuild
+    );
+    if (!hasManageGuild) {
+      await interaction.reply({
+        content: "Brak uprawnień. Wymagane uprawnienie **Zarządzanie serwerem** (Manage Server) lub **Administrator**.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const selectedChannel = interaction.options.getChannel("channel", true);
+    if (!selectedChannel || !selectedChannel.isTextBased()) {
+      await interaction.reply({
+        content: "Wybierz poprawny kanał tekstowy.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    await setSavedChannelForGuild({
+      guildId: interaction.guildId,
+      channelId: selectedChannel.id,
+      channelName: selectedChannel.name || null,
+      updatedBy: interaction.user.id,
+    });
+
+    let permissionWarning = "";
+    if (client.user && typeof selectedChannel.permissionsFor === "function") {
+      const botPerms = selectedChannel.permissionsFor(client.user);
+      const canSend = botPerms?.has([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+      ]);
+      if (canSend === false) {
+        permissionWarning =
+          "\n⚠️ Uwaga: bot nie ma obecnie uprawnień do wyświetlania lub pisania na tym kanale.";
+      }
+    }
+
+    await interaction.reply({
+      content: `✅ Zapisano kanał analiz meczów FACEIT dla tego serwera: <#${selectedChannel.id}>.${permissionWarning}`,
+      flags: MessageFlags.Ephemeral,
+    });
+  } catch (error) {
+    console.error("[Discord] Błąd podczas obsługi /config:", error);
+    const errorPayload = {
+      content: "Wystąpił błąd podczas zapisywania konfiguracji kanału.",
+      flags: MessageFlags.Ephemeral,
+    };
+
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(errorPayload).catch(() => {});
+    } else {
+      await interaction.reply(errorPayload).catch(() => {});
+    }
+  }
 });
 
 export function isDiscordReady() {
@@ -83,19 +175,72 @@ function formatRosterCompact(players) {
 }
 
 /**
+ * Resolves the target Discord channel ID:
+ * 1. Saved /config channel for the guild (or configuration default).
+ * 2. Fallback to config.discordChannelId from .env.
+ */
+export async function resolveTargetChannelId({ fallbackChannelId, guildId = null } = {}) {
+  if (guildId) {
+    const guildSaved = getSavedChannelForGuild(guildId);
+    if (guildSaved) {
+      return guildSaved;
+    }
+  }
+
+  if (fallbackChannelId) {
+    const envChannel =
+      client.channels.cache.get(fallbackChannelId) ||
+      (await client.channels.fetch(fallbackChannelId).catch(() => null));
+    const envGuildId = envChannel?.guildId || null;
+    if (envGuildId) {
+      const guildSaved = getSavedChannelForGuild(envGuildId);
+      if (guildSaved) {
+        return guildSaved;
+      }
+    }
+  }
+
+  const defaultSaved = getDefaultSavedChannel();
+  if (defaultSaved?.channelId) {
+    return defaultSaved.channelId;
+  }
+
+  return fallbackChannelId || null;
+}
+
+/**
  * Sends a CS2 map veto analysis embed (TOP PICKI / NEUTRALNE / DO ZBANOWANIA) to Discord.
  */
-export async function sendMatchEmbed({ channelId, matchDetails, analysis, statsMeta }) {
+export async function sendMatchEmbed({
+  channelId,
+  guildId = null,
+  matchDetails,
+  analysis,
+  statsMeta,
+}) {
   if (!isDiscordReady()) {
     const error = new Error("Bot Discord nie jest jeszcze połączony lub brakuje DISCORD_TOKEN.");
     error.statusCode = 503;
     throw error;
   }
 
-  const channel = await client.channels.fetch(channelId);
+  const targetChannelId = await resolveTargetChannelId({
+    fallbackChannelId: channelId,
+    guildId,
+  });
+
+  if (!targetChannelId) {
+    const error = new Error(
+      "Nie skonfigurowano kanału Discord (użyj /config lub ustaw DISCORD_CHANNEL_ID w .env)."
+    );
+    error.statusCode = 500;
+    throw error;
+  }
+
+  const channel = await client.channels.fetch(targetChannelId);
   if (!channel || !channel.isTextBased()) {
     const error = new Error(
-      `Kanał Discord (${channelId}) nie istnieje lub nie jest kanałem tekstowym.`
+      `Kanał Discord (${targetChannelId}) nie istnieje lub nie jest kanałem tekstowym.`
     );
     error.statusCode = 500;
     throw error;
