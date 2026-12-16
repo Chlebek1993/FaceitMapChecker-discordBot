@@ -4,9 +4,11 @@ import {
   Events,
   GatewayIntentBits,
   MessageFlags,
+  Partials,
   PermissionFlagsBits,
 } from "discord.js";
 import { registerSlashCommands } from "./commands.js";
+import { config } from "./config.js";
 import {
   getDefaultSavedChannel,
   getSavedChannelForGuild,
@@ -15,7 +17,8 @@ import {
 import { upsertUserLink } from "./userLinks.js";
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+  partials: [Partials.Channel],
 });
 
 let ready = false;
@@ -137,20 +140,95 @@ async function handleLinkCommand(interaction) {
   });
 }
 
+export function buildOnboardingEmbed(
+  downloadUrl = (process.env.EXTENSION_DOWNLOAD_URL || config.extensionDownloadUrl || "").trim()
+) {
+  const downloadText = downloadUrl
+    ? `Pobierz najnowszą paczkę wtyczki tutaj:\n${downloadUrl}`
+    : "_Link do pobrania wtyczki nie został jeszcze ustawiony przez administratora (`EXTENSION_DOWNLOAD_URL`)._";
+
+  return new EmbedBuilder()
+    .setColor(0xff5500)
+    .setTitle("FACEIT Map Analyzer — Instrukcja startowa")
+    .setDescription(
+      "Skonfiguruj wtyczkę w 2 minuty, aby automatycznie dostawać analizy map na DM po wejściu do lobby FACEIT."
+    )
+    .addFields(
+      {
+        name: "1. Jak to działa",
+        value:
+          "Po wejściu do pokoju meczu na FACEIT wtyczka automatycznie wykrywa mecz, analizuje statystyki map (z ostatnich 30 meczów CS2 wszystkich 10 graczy) i wysyła gotowe rekomendacje pick/ban prosto na Twoje prywatne wiadomości (DM).",
+        inline: false,
+      },
+      {
+        name: "2. Pobranie wtyczki",
+        value: downloadText,
+        inline: false,
+      },
+      {
+        name: "3. Instalacja w przeglądarce (Chrome / Opera / Edge / Brave)",
+        value:
+          "1. Rozpakuj pobrany plik `.zip` do wybranego folderu.\n" +
+          "2. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`).\n" +
+          "3. Włącz **Tryb dewelopera** (Developer mode).\n" +
+          "4. Kliknij **Załaduj rozpakowane** (Load unpacked) i wskaż rozpakowany folder zawierający plik `manifest.json`.",
+        inline: false,
+      },
+      {
+        name: "4. Parowanie konta (/link)",
+        value:
+          "1. Wpisz komendę `/link faceit_nick:TwojNick` na serwerze lub tutaj w DM z botem.\n" +
+          "2. Skopiuj wygenerowany 8-znakowy token.\n" +
+          "3. Kliknij ikonę wtyczki w przeglądarce, wklej token w pole **Token Discord (/link)** i kliknij **Zapisz**.",
+        inline: false,
+      }
+    )
+    .setFooter({ text: "FACEIT Map Analyzer • Wpisz /help w dowolnym momencie" })
+    .setTimestamp();
+}
+
+async function handleHelpCommand(interaction) {
+  const embed = buildOnboardingEmbed();
+  const replyOptions = interaction.inGuild()
+    ? { embeds: [embed], flags: MessageFlags.Ephemeral }
+    : { embeds: [embed] };
+
+  await interaction.reply(replyOptions);
+}
+
+client.on(Events.MessageCreate, async (message) => {
+  if (message.author?.bot || message.guild) {
+    return;
+  }
+
+  try {
+    const embed = buildOnboardingEmbed();
+    await message.channel.send({ embeds: [embed] });
+  } catch (error) {
+    console.warn("[Discord] Nie udało się wysłać instrukcji DM:", error.message);
+  }
+});
+
 client.on(Events.InteractionCreate, async (interaction) => {
   if (!interaction.isChatInputCommand()) {
     return;
   }
 
-  if (interaction.commandName !== "config" && interaction.commandName !== "link") {
+  if (
+    interaction.commandName !== "config" &&
+    interaction.commandName !== "link" &&
+    interaction.commandName !== "help"
+  ) {
     return;
   }
 
   try {
     if (interaction.commandName === "config") {
       await handleConfigCommand(interaction);
-    } else {
+    } else if (interaction.commandName === "link") {
       await handleLinkCommand(interaction);
+    } else {
+      await handleHelpCommand(interaction);
     }
   } catch (error) {
     console.error(`[Discord] Błąd podczas obsługi /${interaction.commandName}:`, error);

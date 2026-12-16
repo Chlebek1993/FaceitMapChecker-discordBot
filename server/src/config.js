@@ -11,6 +11,7 @@ export const config = {
   faceitApiKey: (process.env.FACEIT_API_KEY || "").trim(),
   discordToken: (process.env.DISCORD_TOKEN || "").trim(),
   discordChannelId: (process.env.DISCORD_CHANNEL_ID || "").trim(),
+  extensionDownloadUrl: (process.env.EXTENSION_DOWNLOAD_URL || "").trim(),
 };
 
 export function getMissingConfigVars() {

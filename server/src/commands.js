@@ -16,6 +16,7 @@ export const configCommand = new SlashCommandBuilder()
 export const linkCommand = new SlashCommandBuilder()
   .setName("link")
   .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i generuje token do wtyczki.")
+  .setDMPermission(true)
   .addStringOption((option) =>
     option
       .setName("faceit_nick")
@@ -25,7 +26,16 @@ export const linkCommand = new SlashCommandBuilder()
       .setRequired(true)
   );
 
-export const slashCommands = [configCommand.toJSON(), linkCommand.toJSON()];
+export const helpCommand = new SlashCommandBuilder()
+  .setName("help")
+  .setDescription("Pokazuje instrukcję pobrania, instalacji wtyczki i parowania konta.")
+  .setDMPermission(true);
+
+export const slashCommands = [
+  configCommand.toJSON(),
+  linkCommand.toJSON(),
+  helpCommand.toJSON(),
+];
 
 /**
  * Registers slash commands via Discord Application API (globally or per guild).
@@ -42,6 +52,6 @@ export async function registerSlashCommands(client, { guildId = null } = {}) {
   }
 
   const result = await client.application.commands.set(slashCommands);
-  console.log(`[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link.`);
+  console.log(`[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /help.`);
   return result;
 }
