@@ -229,23 +229,36 @@ function hasPlayerFieldMatch(players, field, targetLower) {
 }
 
 function hasFactionNameMatch(faction, targetLower) {
-  if (typeof faction?.name !== "string") {
-    return false;
+  for (const field of ["name", "nickname"]) {
+    if (typeof faction?.[field] !== "string") {
+      continue;
+    }
+    const factionLower = faction[field].trim().toLowerCase();
+    if (factionLower === targetLower || factionLower === `team_${targetLower}`) {
+      return true;
+    }
   }
-  const factionLower = faction.name.trim().toLowerCase();
-  return factionLower === targetLower || factionLower === `team_${targetLower}`;
+  return false;
 }
 
 /**
- * Orients match teams so the team containing any candidate FACEIT nick
+ * Orients match teams so the team containing any candidate FACEIT nick/ID
  * (case-insensitive) is always placed as faction1 ("Twoja drużyna").
- * Priority: exact player.nickname -> faction.name (incl. team_<nick>) -> player.game_player_name.
+ * Priority: exact player.nickname -> faction.name/nickname (incl. team_<nick>) -> player.game_player_name -> player_id/game_player_id.
  */
 export function orientMatchDetailsForPlayer(matchDetails, candidateNicks = []) {
   const normalizedCandidates = buildNormalizedCandidates(candidateNicks);
 
   if (normalizedCandidates.length === 0) {
-    return { matchDetails, isUserTeamFirst: false, matchedBy: null };
+    return {
+      matchDetails,
+      isUserTeamFirst: false,
+      matchedBy: null,
+      matchedFaction: "none",
+      matchedCandidate: null,
+      swapped: false,
+      checkedCandidates: [],
+    };
   }
 
   const matchers = [
@@ -263,6 +276,12 @@ export function orientMatchDetailsForPlayer(matchDetails, candidateNicks = []) {
       check: (faction, targetLower) =>
         hasPlayerFieldMatch(faction?.players, "game_player_name", targetLower),
     },
+    {
+      name: "player_id",
+      check: (faction, targetLower) =>
+        hasPlayerFieldMatch(faction?.players, "player_id", targetLower) ||
+        hasPlayerFieldMatch(faction?.players, "game_player_id", targetLower),
+    },
   ];
 
   for (const matcher of matchers) {
@@ -272,6 +291,10 @@ export function orientMatchDetailsForPlayer(matchDetails, candidateNicks = []) {
           matchDetails,
           isUserTeamFirst: true,
           matchedBy: matcher.name,
+          matchedFaction: "faction1",
+          matchedCandidate: targetLower,
+          swapped: false,
+          checkedCandidates: normalizedCandidates,
         };
       }
 
@@ -280,10 +303,22 @@ export function orientMatchDetailsForPlayer(matchDetails, candidateNicks = []) {
           matchDetails: swapMatchFactions(matchDetails),
           isUserTeamFirst: true,
           matchedBy: matcher.name,
+          matchedFaction: "faction2",
+          matchedCandidate: targetLower,
+          swapped: true,
+          checkedCandidates: normalizedCandidates,
         };
       }
     }
   }
 
-  return { matchDetails, isUserTeamFirst: false, matchedBy: null };
+  return {
+    matchDetails,
+    isUserTeamFirst: false,
+    matchedBy: null,
+    matchedFaction: "none",
+    matchedCandidate: null,
+    swapped: false,
+    checkedCandidates: normalizedCandidates,
+  };
 }

@@ -12,6 +12,35 @@ import { getUserLinkByToken, orientMatchDetailsForPlayer } from "./userLinks.js"
 
 const MATCH_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const HOST = "0.0.0.0";
+const SERVER_DEDUP_WINDOW_MS = 25 * 1000;
+
+const inFlightAnalyses = new Map();
+const recentDeliveries = new Map();
+
+function getRecentDelivery(dedupKey) {
+  const entry = recentDeliveries.get(dedupKey);
+  if (!entry) {
+    return null;
+  }
+  if (Date.now() - entry.createdAt > SERVER_DEDUP_WINDOW_MS) {
+    recentDeliveries.delete(dedupKey);
+    return null;
+  }
+  return entry.payload;
+}
+
+function saveRecentDelivery(dedupKey, payload) {
+  const now = Date.now();
+  recentDeliveries.set(dedupKey, { createdAt: now, payload });
+
+  if (recentDeliveries.size > 200) {
+    for (const [key, item] of recentDeliveries.entries()) {
+      if (now - item.createdAt > SERVER_DEDUP_WINDOW_MS) {
+        recentDeliveries.delete(key);
+      }
+    }
+  }
+}
 
 const app = express();
 
@@ -61,6 +90,8 @@ app.post("/analyze-match", async (req, res) => {
   }
 
   const targetUserId = userLink?.discordUserId || null;
+  const dedupKey = `${matchId}::${targetUserId || "channel"}`;
+
   console.log(
     `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
     `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
@@ -77,65 +108,110 @@ app.post("/analyze-match", async (req, res) => {
     });
   }
 
-  try {
-    const startedAt = Date.now();
-    const rawMatchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
-    const { matchDetails, isUserTeamFirst, matchedBy } = orientMatchDetailsForPlayer(
-      rawMatchDetails,
-      [userLink?.faceitNick, detectedFaceitNick]
-    );
-
-    const statsBatch = await fetchPlayersStatsBatch(
-      matchDetails.players,
-      config.faceitApiKey,
-      { limit: 30 }
-    );
-
-    const analysis = analyzeMatchMaps({
-      faction1: matchDetails.faction1,
-      faction2: matchDetails.faction2,
-      playerStatsById: statsBatch.byPlayerId,
-    });
-
-    const statsMeta = {
-      total: statsBatch.total,
-      succeeded: statsBatch.succeeded,
-      failed: statsBatch.failed,
-      cacheHits: statsBatch.cacheHits,
-      durationMs: Date.now() - startedAt,
-    };
-
-    const discordMessageId = await sendMatchEmbed({
-      channelId: config.discordChannelId,
-      targetUserId,
-      isUserTeamFirst,
-      matchDetails,
-      analysis,
-      statsMeta,
-    });
-
+  const recentPayload = getRecentDelivery(dedupKey);
+  if (recentPayload) {
     console.log(
       `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
-      `discordUserId=${targetUserId || "-"} deliveryMode=${targetUserId ? "dm" : "channel"} ` +
-      `dmResult=${targetUserId ? "sent" : "skipped(no-token)"} ` +
-      `linkedNick=${userLink?.faceitNick || "-"} isUserTeamFirst=${isUserTeamFirst} ` +
-      `matchedBy=${matchedBy || "-"} teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
+      `discordUserId=${targetUserId || "-"} deliveryMode=${recentPayload.deliveryMode} ` +
+      `dmResult=deduplicated(window=25s)`
     );
-
     return res.json({
-      ok: true,
-      matchId: matchDetails.matchId,
-      deliveryMode: targetUserId ? "dm" : "channel",
-      isUserTeamFirst,
-      teams: {
-        faction1: matchDetails.faction1,
-        faction2: matchDetails.faction2,
-      },
-      playersCount: matchDetails.players.length,
-      statsMeta,
-      analysis,
-      discordMessageId,
+      ...recentPayload,
+      deduplicated: true,
     });
+  }
+
+  try {
+    let pendingPromise = inFlightAnalyses.get(dedupKey);
+    const joinedInFlight = Boolean(pendingPromise);
+
+    if (!pendingPromise) {
+      pendingPromise = (async () => {
+        const startedAt = Date.now();
+        const rawMatchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
+        const {
+          matchDetails,
+          isUserTeamFirst,
+          matchedBy,
+          matchedFaction,
+          matchedCandidate,
+          swapped,
+          checkedCandidates,
+        } = orientMatchDetailsForPlayer(rawMatchDetails, [
+          userLink?.faceitNick,
+          detectedFaceitNick,
+        ]);
+
+        const statsBatch = await fetchPlayersStatsBatch(
+          matchDetails.players,
+          config.faceitApiKey,
+          { limit: 30 }
+        );
+
+        const analysis = analyzeMatchMaps({
+          faction1: matchDetails.faction1,
+          faction2: matchDetails.faction2,
+          playerStatsById: statsBatch.byPlayerId,
+        });
+
+        const statsMeta = {
+          total: statsBatch.total,
+          succeeded: statsBatch.succeeded,
+          failed: statsBatch.failed,
+          cacheHits: statsBatch.cacheHits,
+          durationMs: Date.now() - startedAt,
+        };
+
+        const discordMessageId = await sendMatchEmbed({
+          channelId: config.discordChannelId,
+          targetUserId,
+          isUserTeamFirst,
+          matchDetails,
+          analysis,
+          statsMeta,
+        });
+
+        const deliveryMode = targetUserId ? "dm" : "channel";
+        console.log(
+          `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
+          `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
+          `deliveryMode=${deliveryMode} dmResult=${targetUserId ? "sent" : "skipped(no-token)"} ` +
+          `checkedCandidates=${JSON.stringify(checkedCandidates)} ` +
+          `matchedFaction=${matchedFaction} swapped=${swapped} ` +
+          `matchedBy=${matchedBy || "-"} matchedCandidate=${matchedCandidate || "-"} ` +
+          `isUserTeamFirst=${isUserTeamFirst} teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
+        );
+
+        const responsePayload = {
+          ok: true,
+          matchId: matchDetails.matchId,
+          deliveryMode,
+          isUserTeamFirst,
+          matchedFaction,
+          swapped,
+          teams: {
+            faction1: matchDetails.faction1,
+            faction2: matchDetails.faction2,
+          },
+          playersCount: matchDetails.players.length,
+          statsMeta,
+          analysis,
+          discordMessageId,
+        };
+
+        saveRecentDelivery(dedupKey, responsePayload);
+        return responsePayload;
+      })().finally(() => {
+        inFlightAnalyses.delete(dedupKey);
+      });
+
+      inFlightAnalyses.set(dedupKey, pendingPromise);
+    }
+
+    const resultPayload = await pendingPromise;
+    return res.json(
+      joinedInFlight ? { ...resultPayload, deduplicated: true } : resultPayload
+    );
   } catch (error) {
     const statusCode =
       error instanceof FaceitApiError
@@ -144,7 +220,8 @@ app.post("/analyze-match", async (req, res) => {
 
     console.error(
       `[POST /analyze-match] Błąd matchId=${matchId} hasToken=${hasToken} ` +
-      `discordUserId=${targetUserId || "-"} dmResult=${targetUserId ? `failed(code=${error?.discordCode || error?.code || statusCode})` : "skipped(no-token)"}:`,
+      `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
+      `dmResult=${targetUserId ? `failed(code=${error?.discordCode || error?.code || statusCode})` : "skipped(no-token)"}:`,
       error.message
     );
 

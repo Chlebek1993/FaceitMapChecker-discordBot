@@ -27,11 +27,18 @@ function extractFaction(faction, fallbackName) {
     if (typeof player?.game_player_name === "string" && player.game_player_name.trim()) {
       entry.game_player_name = player.game_player_name.trim();
     }
+    if (typeof player?.game_player_id === "string" && player.game_player_id.trim()) {
+      entry.game_player_id = player.game_player_id.trim();
+    }
 
     return entry;
   });
 
-  return { name, players };
+  const extracted = { name, players };
+  if (typeof faction?.nickname === "string" && faction.nickname.trim()) {
+    extracted.nickname = faction.nickname.trim();
+  }
+  return extracted;
 }
 
 /**

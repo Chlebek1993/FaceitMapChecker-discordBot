@@ -308,9 +308,15 @@ function getEntryTimestamp(entry) {
   return null;
 }
 
-async function hasMatchBeenAnalyzed(matchId, hasUserToken) {
+function buildDedupKey(matchId, userToken) {
+  const tokenPart = cleanUserToken(userToken).toUpperCase() || "anon";
+  return `${matchId}::${tokenPart}`;
+}
+
+async function hasMatchBeenAnalyzed(matchId, userToken) {
   const matches = await getAnalyzedMatches();
-  const entry = matches[matchId];
+  const dedupKey = buildDedupKey(matchId, userToken);
+  const entry = matches[dedupKey] ?? (!userToken ? matches[matchId] : null);
   const timestamp = getEntryTimestamp(entry);
   if (timestamp === null || Date.now() - timestamp > MATCH_TTL_MS) {
     return false;
@@ -320,18 +326,19 @@ async function hasMatchBeenAnalyzed(matchId, hasUserToken) {
   const entryHadToken = Boolean(
     entry && typeof entry === "object" && entry.hasUserToken
   );
-  if (hasUserToken && !entryHadToken) {
+  if (Boolean(userToken) && !entryHadToken) {
     return false;
   }
 
   return true;
 }
 
-async function markMatchAnalyzed(matchId, { hasUserToken = false } = {}) {
+async function markMatchAnalyzed(matchId, { userToken = "" } = {}) {
   try {
     const matches = await getAnalyzedMatches();
     const now = Date.now();
-    matches[matchId] = { timestamp: now, hasUserToken: Boolean(hasUserToken) };
+    const dedupKey = buildDedupKey(matchId, userToken);
+    matches[dedupKey] = { timestamp: now, hasUserToken: Boolean(userToken) };
 
     const validEntries = Object.entries(matches)
       .filter(([, value]) => {
@@ -428,7 +435,7 @@ async function postAnalyzeMatch(
       return { ok: false, status: response.status, error: errorMessage, data };
     }
 
-    await markMatchAnalyzed(matchId, { hasUserToken: Boolean(userToken) });
+    await markMatchAnalyzed(matchId, { userToken });
     if (data?.analysis) {
       await saveCachedMatchAnalysis(matchId, data.analysis);
     }
@@ -447,28 +454,31 @@ async function handleAnalyzeMatch(
 ) {
   const storedToken = await getStoredUserToken();
   const effectiveToken = storedToken || cleanUserToken(explicitToken);
+  const dedupKey = buildDedupKey(matchId, effectiveToken);
 
-  if (!force && (await hasMatchBeenAnalyzed(matchId, Boolean(effectiveToken)))) {
+  if (!force && (await hasMatchBeenAnalyzed(matchId, effectiveToken))) {
     const cachedAnalysis = await getCachedMatchAnalysis(matchId);
     return {
       ok: true,
       deduplicated: true,
-      data: cachedAnalysis ? { analysis: cachedAnalysis } : null,
+      data: cachedAnalysis
+        ? { analysis: cachedAnalysis, deliveryMode: effectiveToken ? "dm" : "channel" }
+        : { deliveryMode: effectiveToken ? "dm" : "channel" },
     };
   }
 
-  if (inFlightRequests.has(matchId)) {
-    return inFlightRequests.get(matchId);
+  if (inFlightRequests.has(dedupKey)) {
+    return inFlightRequests.get(dedupKey);
   }
 
   const requestPromise = postAnalyzeMatch(matchId, {
     detectedFaceitNick,
     userToken: effectiveToken,
   }).finally(() => {
-    inFlightRequests.delete(matchId);
+    inFlightRequests.delete(dedupKey);
   });
 
-  inFlightRequests.set(matchId, requestPromise);
+  inFlightRequests.set(dedupKey, requestPromise);
   return requestPromise;
 }
 

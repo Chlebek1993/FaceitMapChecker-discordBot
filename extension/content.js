@@ -59,6 +59,7 @@
   const bannedMapsAttemptedByMatch = new Map();
 
   const autoAttemptedMatchIds = new Set();
+  const pendingAutoMatchIds = new Set();
 
   let buttonEl = null;
   let statusEl = null;
@@ -213,25 +214,32 @@
   }
 
   /**
-   * Best-effort helper to read the logged-in FACEIT nickname from nav/sidebar links or Web Storage.
+   * Best-effort helper to read the logged-in FACEIT nickname from Web Storage (JWT/user state)
+   * first, falling back to top-level user nav links outside match/team containers.
    * Never throws; returns null if unavailable.
    */
   function detectLoggedInFaceitNick() {
     try {
+      const storageNick =
+        readNickFromStorage(window.localStorage) ||
+        readNickFromStorage(window.sessionStorage);
+      if (storageNick) {
+        return storageNick;
+      }
+
       const navSelectors = [
         'header a[href*="/players/"]',
         'nav a[href*="/players/"]',
-        'aside a[href*="/players/"]',
-        '[class*="header" i] a[href*="/players/"]',
-        '[class*="navbar" i] a[href*="/players/"]',
-        '[class*="sidebar" i] a[href*="/players/"]',
         '[data-testid*="user"] a[href*="/players/"]',
         '[data-testid*="account"] a[href*="/players/"]',
         '[data-testid*="profile"] a[href*="/players/"]',
       ];
+      const excludedContainerSelector =
+        'main, [class*="match" i], [class*="room" i], [class*="team" i], [class*="roster" i]';
+
       for (const selector of navSelectors) {
         const el = document.querySelector(selector);
-        if (!el || el.closest("main")) {
+        if (!el || el.closest(excludedContainerSelector)) {
           continue;
         }
         const nick = extractNickFromHref(el.getAttribute("href") || el.href);
@@ -240,10 +248,7 @@
         }
       }
 
-      return (
-        readNickFromStorage(window.localStorage) ||
-        readNickFromStorage(window.sessionStorage)
-      );
+      return null;
     } catch {
       return null;
     }
@@ -343,10 +348,35 @@
       : "Analizuj mapy (Discord)";
   }
 
-  function sendAnalyzeRequest(matchId, { detectedFaceitNick = null, force = false } = {}) {
+  async function getStoredUserToken() {
+    try {
+      if (!chrome.storage?.local) {
+        return "";
+      }
+      const res = await chrome.storage.local.get("userToken");
+      const raw = res?.userToken;
+      return typeof raw === "string"
+        ? raw.trim().replace(/^`+|`+$/g, "").trim()
+        : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function buildSessionMatchKey(matchId, userToken) {
+    return `${matchId}::${(userToken || "anon").toUpperCase()}`;
+  }
+
+  function sendAnalyzeRequest(
+    matchId,
+    { detectedFaceitNick = null, userToken = "", force = false } = {}
+  ) {
     return new Promise((resolve) => {
       try {
         const message = { type: "ANALYZE_MATCH", matchId, force };
+        if (userToken) {
+          message.userToken = userToken;
+        }
         if (detectedFaceitNick) {
           message.detectedFaceitNick = detectedFaceitNick;
         }
@@ -382,57 +412,76 @@
     }
 
     if (!force) {
-      if (autoAttemptedMatchIds.has(matchId) || hasSessionMatch(matchId)) {
+      if (pendingAutoMatchIds.has(matchId)) {
         return;
       }
-      autoAttemptedMatchIds.add(matchId);
+      pendingAutoMatchIds.add(matchId);
     }
 
-    if (isLoading && !force) {
-      return;
-    }
+    try {
+      const userToken = await getStoredUserToken();
+      const sessionKey = buildSessionMatchKey(matchId, userToken);
 
-    const detectedFaceitNick = force
-      ? detectLoggedInFaceitNick()
-      : await waitForFaceitNick();
-
-    setLoadingState(true);
-    setStatus(
-      "loading",
-      force
-        ? `Wysyłanie meczu ${matchId}...`
-        : `Automatyczna analiza meczu ${matchId}...`
-    );
-
-    const result = await sendAnalyzeRequest(matchId, {
-      detectedFaceitNick,
-      force,
-    });
-
-    setLoadingState(false);
-
-    if (result.ok) {
-      markSessionMatch(matchId);
-
-      if (result.data?.analysis) {
-        matchAnalysisById.set(matchId, result.data.analysis);
-        scheduleAutomationCheck();
-      }
-
-      if (result.deduplicated) {
-        setStatus("success", "Mecz był już wcześniej wysłany na Discord.");
-        return;
-      }
-
-      const playersCount = result.data?.playersCount;
-      const targetLabel = result.data?.deliveryMode === "dm" ? "na DM" : "na kanał";
-      const suffix = typeof playersCount === "number" ? ` (${playersCount} graczy)` : "";
-      setStatus("success", `Wysłano ${targetLabel}!${suffix}`);
-    } else {
       if (!force) {
-        autoAttemptedMatchIds.delete(matchId);
+        if (
+          autoAttemptedMatchIds.has(sessionKey) ||
+          hasSessionMatch(sessionKey) ||
+          (!userToken && hasSessionMatch(matchId))
+        ) {
+          return;
+        }
+        autoAttemptedMatchIds.add(sessionKey);
       }
-      setStatus("error", result.error || "Wystąpił błąd podczas analizy meczu.");
+
+      if (isLoading && !force) {
+        return;
+      }
+
+      const detectedFaceitNick = force
+        ? detectLoggedInFaceitNick()
+        : await waitForFaceitNick();
+
+      setLoadingState(true);
+      setStatus(
+        "loading",
+        force
+          ? `Wysyłanie meczu ${matchId}...`
+          : `Automatyczna analiza meczu ${matchId}...`
+      );
+
+      const result = await sendAnalyzeRequest(matchId, {
+        detectedFaceitNick,
+        userToken,
+        force,
+      });
+
+      setLoadingState(false);
+
+      if (result.ok) {
+        markSessionMatch(sessionKey);
+
+        if (result.data?.analysis) {
+          matchAnalysisById.set(matchId, result.data.analysis);
+          scheduleAutomationCheck();
+        }
+
+        if (result.deduplicated) {
+          setStatus("success", "Mecz był już wcześniej wysłany na Discord.");
+          return;
+        }
+
+        const playersCount = result.data?.playersCount;
+        const targetLabel = result.data?.deliveryMode === "dm" ? "na DM" : "na kanał";
+        const suffix = typeof playersCount === "number" ? ` (${playersCount} graczy)` : "";
+        setStatus("success", `Wysłano ${targetLabel}!${suffix}`);
+      } else {
+        if (!force) {
+          autoAttemptedMatchIds.delete(sessionKey);
+        }
+        setStatus("error", result.error || "Wystąpił błąd podczas analizy meczu.");
+      }
+    } finally {
+      pendingAutoMatchIds.delete(matchId);
     }
   }
 
