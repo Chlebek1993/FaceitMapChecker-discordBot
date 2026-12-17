@@ -68,9 +68,16 @@ app.post("/analyze-match", async (req, res) => {
   try {
     const startedAt = Date.now();
     const rawMatchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
-    const { matchDetails, isUserTeamFirst } = orientMatchDetailsForPlayer(
+    const { matchDetails, isUserTeamFirst, matchedBy } = orientMatchDetailsForPlayer(
       rawMatchDetails,
       [userLink?.faceitNick, detectedFaceitNick]
+    );
+
+    console.log(
+      `[POST /analyze-match] matchId=${matchId} mode=${targetUserId ? "dm" : "channel"} ` +
+      `linkedNick=${userLink?.faceitNick || "-"} detectedNick=${detectedFaceitNick || "-"} ` +
+      `isUserTeamFirst=${isUserTeamFirst} matchedBy=${matchedBy || "-"} ` +
+      `teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
     );
 
     const statsBatch = await fetchPlayersStatsBatch(

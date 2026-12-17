@@ -14,7 +14,7 @@ import {
   getSavedChannelForGuild,
   setSavedChannelForGuild,
 } from "./guildConfig.js";
-import { upsertUserLink } from "./userLinks.js";
+import { normalizeFaceitNickInput, upsertUserLink } from "./userLinks.js";
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
@@ -93,7 +93,7 @@ async function handleConfigCommand(interaction) {
 
 async function handleLinkCommand(interaction) {
   const rawNick = interaction.options.getString("faceit_nick", true);
-  const faceitNick = rawNick.trim();
+  const faceitNick = normalizeFaceitNickInput(rawNick);
 
   if (!faceitNick) {
     await interaction.reply({

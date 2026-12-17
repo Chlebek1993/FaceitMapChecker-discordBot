@@ -121,41 +121,147 @@ export function resetUserLinksCacheForTests() {
   state = null;
 }
 
+export function normalizeFaceitNickInput(rawNick) {
+  if (typeof rawNick !== "string") {
+    return "";
+  }
+
+  let cleaned = rawNick.trim();
+  if (!cleaned) {
+    return "";
+  }
+
+  const profileUrlMatch = cleaned.match(/\/players\/([^/?#]+)/i);
+  if (profileUrlMatch && profileUrlMatch[1]) {
+    try {
+      cleaned = decodeURIComponent(profileUrlMatch[1]).trim();
+    } catch {
+      cleaned = profileUrlMatch[1].trim();
+    }
+  }
+
+  if (cleaned.startsWith("@")) {
+    cleaned = cleaned.slice(1).trim();
+  }
+
+  return cleaned;
+}
+
+function buildNormalizedCandidates(candidateNicks) {
+  const seen = new Set();
+  const list = [];
+
+  for (const raw of candidateNicks) {
+    const cleaned = normalizeFaceitNickInput(raw);
+    if (!cleaned) {
+      continue;
+    }
+
+    const lower = cleaned.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      list.push(lower);
+    }
+
+    if (lower.startsWith("team_") && lower.length > 5) {
+      const stripped = lower.slice(5);
+      if (!seen.has(stripped)) {
+        seen.add(stripped);
+        list.push(stripped);
+      }
+    }
+  }
+
+  return list;
+}
+
+function swapMatchFactions(matchDetails) {
+  const faction1 = matchDetails.faction2;
+  const faction2 = matchDetails.faction1;
+  return {
+    ...matchDetails,
+    faction1,
+    faction2,
+    players: [
+      ...(Array.isArray(faction1?.players) ? faction1.players : []).map((p) => ({
+        ...p,
+        team: faction1.name,
+      })),
+      ...(Array.isArray(faction2?.players) ? faction2.players : []).map((p) => ({
+        ...p,
+        team: faction2.name,
+      })),
+    ],
+  };
+}
+
+function hasPlayerFieldMatch(players, field, targetLower) {
+  return (
+    Array.isArray(players) &&
+    players.some(
+      (p) =>
+        typeof p?.[field] === "string" &&
+        p[field].trim().toLowerCase() === targetLower
+    )
+  );
+}
+
+function hasFactionNameMatch(faction, targetLower) {
+  if (typeof faction?.name !== "string") {
+    return false;
+  }
+  const factionLower = faction.name.trim().toLowerCase();
+  return factionLower === targetLower || factionLower === `team_${targetLower}`;
+}
+
 /**
  * Orients match teams so the team containing any candidate FACEIT nick
  * (case-insensitive) is always placed as faction1 ("Twoja drużyna").
+ * Priority: exact player.nickname -> faction.name (incl. team_<nick>) -> player.game_player_name.
  */
 export function orientMatchDetailsForPlayer(matchDetails, candidateNicks = []) {
-  const normalizedCandidates = candidateNicks
-    .filter((nick) => typeof nick === "string" && nick.trim().length > 0)
-    .map((nick) => nick.trim().toLowerCase());
+  const normalizedCandidates = buildNormalizedCandidates(candidateNicks);
 
   if (normalizedCandidates.length === 0) {
-    return { matchDetails, isUserTeamFirst: false };
+    return { matchDetails, isUserTeamFirst: false, matchedBy: null };
   }
 
-  const hasNick = (players, targetLower) =>
-    Array.isArray(players) &&
-    players.some(
-      (p) => typeof p?.nickname === "string" && p.nickname.trim().toLowerCase() === targetLower
-    );
+  const matchers = [
+    {
+      name: "nickname",
+      check: (faction, targetLower) =>
+        hasPlayerFieldMatch(faction?.players, "nickname", targetLower),
+    },
+    {
+      name: "team_name",
+      check: (faction, targetLower) => hasFactionNameMatch(faction, targetLower),
+    },
+    {
+      name: "game_player_name",
+      check: (faction, targetLower) =>
+        hasPlayerFieldMatch(faction?.players, "game_player_name", targetLower),
+    },
+  ];
 
-  for (const targetLower of normalizedCandidates) {
-    if (hasNick(matchDetails?.faction1?.players, targetLower)) {
-      return { matchDetails, isUserTeamFirst: true };
-    }
+  for (const matcher of matchers) {
+    for (const targetLower of normalizedCandidates) {
+      if (matcher.check(matchDetails?.faction1, targetLower)) {
+        return {
+          matchDetails,
+          isUserTeamFirst: true,
+          matchedBy: matcher.name,
+        };
+      }
 
-    if (hasNick(matchDetails?.faction2?.players, targetLower)) {
-      return {
-        matchDetails: {
-          ...matchDetails,
-          faction1: matchDetails.faction2,
-          faction2: matchDetails.faction1,
-        },
-        isUserTeamFirst: true,
-      };
+      if (matcher.check(matchDetails?.faction2, targetLower)) {
+        return {
+          matchDetails: swapMatchFactions(matchDetails),
+          isUserTeamFirst: true,
+          matchedBy: matcher.name,
+        };
+      }
     }
   }
 
-  return { matchDetails, isUserTeamFirst: false };
+  return { matchDetails, isUserTeamFirst: false, matchedBy: null };
 }

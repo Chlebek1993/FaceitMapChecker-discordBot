@@ -18,10 +18,18 @@ function extractFaction(faction, fallbackName) {
   const name = faction?.name || faction?.nickname || fallbackName;
   const rawRoster = faction?.roster || faction?.players || faction?.roster_v1 || [];
 
-  const players = rawRoster.map((player) => ({
-    player_id: player?.player_id || "",
-    nickname: player?.nickname || "Nieznany gracz",
-  }));
+  const players = rawRoster.map((player) => {
+    const entry = {
+      player_id: player?.player_id || "",
+      nickname: player?.nickname || "Nieznany gracz",
+    };
+
+    if (typeof player?.game_player_name === "string" && player.game_player_name.trim()) {
+      entry.game_player_name = player.game_player_name.trim();
+    }
+
+    return entry;
+  });
 
   return { name, players };
 }

@@ -53,16 +53,34 @@
   }
 
   function findNickInObject(value, depth = 0) {
-    if (!value || typeof value !== "object" || depth > 3) {
+    if (!value || typeof value !== "object" || depth > 5) {
       return null;
     }
-    if (typeof value.nickname === "string") {
-      const trimmed = value.nickname.trim();
-      if (trimmed && trimmed.length <= 64 && !/\s/.test(trimmed)) {
-        return trimmed;
+
+    for (const field of ["nickname", "preferred_username"]) {
+      if (typeof value[field] === "string") {
+        const trimmed = value[field].trim();
+        if (trimmed && trimmed.length <= 64 && !/\s/.test(trimmed)) {
+          return trimmed;
+        }
       }
     }
-    for (const key of ["user", "profile", "account", "payload", "currentUser"]) {
+
+    const nestedKeys = [
+      "user",
+      "profile",
+      "account",
+      "payload",
+      "currentUser",
+      "current_user",
+      "data",
+      "state",
+      "auth",
+      "session",
+      "entities",
+      "me",
+    ];
+    for (const key of nestedKeys) {
       if (value[key] && typeof value[key] === "object") {
         const nested = findNickInObject(value[key], depth + 1);
         if (nested) {
@@ -70,11 +88,87 @@
         }
       }
     }
+
+    return null;
+  }
+
+  function extractNickFromJwt(token) {
+    if (typeof token !== "string") {
+      return null;
+    }
+    const parts = token.split(".");
+    if (parts.length !== 3 || !parts[1]) {
+      return null;
+    }
+    try {
+      const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+      const json = atob(padded);
+      const payload = JSON.parse(json);
+      return findNickInObject(payload);
+    } catch {
+      return null;
+    }
+  }
+
+  function readNickFromStorage(storage) {
+    if (!storage) {
+      return null;
+    }
+
+    const keyHints = [
+      "user",
+      "account",
+      "profile",
+      "auth",
+      "session",
+      "faceit",
+      "redux",
+      "persist",
+      "token",
+      "me",
+    ];
+
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key) {
+        continue;
+      }
+      const lowerKey = key.toLowerCase();
+      if (!keyHints.some((hint) => lowerKey.includes(hint))) {
+        continue;
+      }
+
+      const raw = storage.getItem(key);
+      if (!raw || raw.length > 100000) {
+        continue;
+      }
+
+      if (raw.startsWith("eyJ")) {
+        const jwtNick = extractNickFromJwt(raw);
+        if (jwtNick) {
+          return jwtNick;
+        }
+      }
+
+      if (raw.startsWith("{") || raw.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(raw);
+          const nick = findNickInObject(parsed);
+          if (nick) {
+            return nick;
+          }
+        } catch {
+          // Ignore non-JSON values.
+        }
+      }
+    }
+
     return null;
   }
 
   /**
-   * Best-effort helper to read the logged-in FACEIT nickname from header nav links or localStorage.
+   * Best-effort helper to read the logged-in FACEIT nickname from nav/sidebar links or Web Storage.
    * Never throws; returns null if unavailable.
    */
   function detectLoggedInFaceitNick() {
@@ -82,52 +176,41 @@
       const navSelectors = [
         'header a[href*="/players/"]',
         'nav a[href*="/players/"]',
+        'aside a[href*="/players/"]',
+        '[class*="header" i] a[href*="/players/"]',
+        '[class*="navbar" i] a[href*="/players/"]',
+        '[class*="sidebar" i] a[href*="/players/"]',
         '[data-testid*="user"] a[href*="/players/"]',
         '[data-testid*="account"] a[href*="/players/"]',
+        '[data-testid*="profile"] a[href*="/players/"]',
       ];
       for (const selector of navSelectors) {
         const el = document.querySelector(selector);
-        const nick = extractNickFromHref(el?.getAttribute("href") || el?.href);
+        if (!el || el.closest("main")) {
+          continue;
+        }
+        const nick = extractNickFromHref(el.getAttribute("href") || el.href);
         if (nick) {
           return nick;
         }
       }
 
-      if (window.localStorage) {
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-          const key = window.localStorage.key(i);
-          if (!key) {
-            continue;
-          }
-          const lowerKey = key.toLowerCase();
-          if (
-            !lowerKey.includes("user") &&
-            !lowerKey.includes("account") &&
-            !lowerKey.includes("profile") &&
-            !lowerKey.includes("auth") &&
-            !lowerKey.includes("session")
-          ) {
-            continue;
-          }
-          const raw = window.localStorage.getItem(key);
-          if (!raw || raw.length > 50000 || (!raw.startsWith("{") && !raw.startsWith("["))) {
-            continue;
-          }
-          try {
-            const parsed = JSON.parse(raw);
-            const nick = findNickInObject(parsed);
-            if (nick) {
-              return nick;
-            }
-          } catch {
-            // Ignore non-JSON values.
-          }
-        }
-      }
+      return (
+        readNickFromStorage(window.localStorage) ||
+        readNickFromStorage(window.sessionStorage)
+      );
     } catch {
       return null;
     }
-    return null;
+  }
+
+  async function waitForFaceitNick(maxAttempts = 2, delayMs = 250) {
+    let nick = detectLoggedInFaceitNick();
+    for (let attempt = 0; !nick && attempt < maxAttempts; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      nick = detectLoggedInFaceitNick();
+    }
+    return nick;
   }
 
   function hasSessionMatch(matchId) {
@@ -264,7 +347,9 @@
       return;
     }
 
-    const detectedFaceitNick = detectLoggedInFaceitNick();
+    const detectedFaceitNick = force
+      ? detectLoggedInFaceitNick()
+      : await waitForFaceitNick();
 
     setLoadingState(true);
     setStatus(
