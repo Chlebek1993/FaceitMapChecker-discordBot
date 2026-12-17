@@ -140,12 +140,14 @@ async function handleLinkCommand(interaction) {
   });
 }
 
+const DEFAULT_EXTENSION_DOWNLOAD_URL =
+  "https://github.com/Chlebek1993/FaceitMapChecker-discordBot/releases/latest";
+
 export function buildOnboardingEmbed(
   downloadUrl = (process.env.EXTENSION_DOWNLOAD_URL || config.extensionDownloadUrl || "").trim()
 ) {
-  const downloadText = downloadUrl
-    ? `Pobierz najnowszą paczkę wtyczki tutaj:\n${downloadUrl}`
-    : "_Link do pobrania wtyczki nie został jeszcze ustawiony przez administratora (`EXTENSION_DOWNLOAD_URL`)._";
+  const effectiveUrl = (downloadUrl || "").trim() || DEFAULT_EXTENSION_DOWNLOAD_URL;
+  const downloadText = `Pobierz najnowszą paczkę wtyczki tutaj:\n${effectiveUrl}`;
 
   return new EmbedBuilder()
     .setColor(0xff5500)
@@ -168,10 +170,11 @@ export function buildOnboardingEmbed(
       {
         name: "3. Instalacja w przeglądarce (Chrome / Opera / Edge / Brave)",
         value:
-          "1. Rozpakuj pobrany plik `.zip` do wybranego folderu.\n" +
-          "2. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`).\n" +
-          "3. Włącz **Tryb dewelopera** (Developer mode).\n" +
-          "4. Kliknij **Załaduj rozpakowane** (Load unpacked) i wskaż rozpakowany folder zawierający plik `manifest.json`.",
+          "1. Jeśli miałeś już wcześniej zainstalowaną starszą wersję wtyczki, **najpierw usuń ją** w menedżerze rozszerzeń (`chrome://extensions` lub `opera://extensions`).\n" +
+          "2. Pobrany plik `.zip` **należy rozpakować** do osobnego folderu (przeglądarka nie wczyta samego archiwum `.zip`).\n" +
+          "3. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`).\n" +
+          "4. Włącz **Tryb dewelopera** (Developer mode).\n" +
+          "5. Kliknij **Załaduj rozpakowane** (Load unpacked) i wskaż rozpakowany folder zawierający plik `manifest.json`.",
         inline: false,
       },
       {
