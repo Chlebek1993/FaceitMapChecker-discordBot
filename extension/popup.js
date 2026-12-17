@@ -1,12 +1,40 @@
 const USER_TOKEN_KEY = "userToken";
 const ROOM_PATH_REGEX = /\/room\/([^/?#]+)/i;
 
+const CS2_MAP_POOL = [
+  "Ancient",
+  "Anubis",
+  "Dust2",
+  "Inferno",
+  "Mirage",
+  "Nuke",
+  "Cache",
+  "Overpass",
+];
+
+const SETTINGS_KEYS = [
+  "autoAcceptEnabled",
+  "analyzerBanEnabled",
+  "userBanEnabled",
+  "autoMapBanMode",
+  "userBannedMaps",
+];
+
 const pairStatusEl = document.getElementById("pairStatus");
 const tokenFormEl = document.getElementById("tokenForm");
 const tokenInputEl = document.getElementById("tokenInput");
 const saveTokenBtnEl = document.getElementById("saveTokenBtn");
 const manualSendBtnEl = document.getElementById("manualSendBtn");
 const actionStatusEl = document.getElementById("actionStatus");
+
+const autoAcceptToggleEl = document.getElementById("autoAcceptToggle");
+const analyzerBanToggleEl = document.getElementById("analyzerBanToggle");
+const userBanToggleEl = document.getElementById("userBanToggle");
+const userMapsGridEl = document.getElementById("userMapsGrid");
+
+if (new URLSearchParams(window.location.search).get("mode") === "tab") {
+  document.body.classList.add("tab-mode");
+}
 
 function maskToken(token) {
   if (!token) {
@@ -33,6 +61,16 @@ function setActionStatus(text, variant = "") {
   actionStatusEl.className = variant ? `status ${variant}` : "status";
 }
 
+function deriveAutoMapBanMode(analyzerBanEnabled, userBanEnabled) {
+  if (userBanEnabled) {
+    return "user";
+  }
+  if (analyzerBanEnabled) {
+    return "analyzer";
+  }
+  return "off";
+}
+
 function extractMatchIdFromUrl(urlString) {
   try {
     const url = new URL(urlString);
@@ -46,14 +84,84 @@ function extractMatchIdFromUrl(urlString) {
   }
 }
 
-async function loadSavedToken() {
-  const result = await chrome.storage.local.get(USER_TOKEN_KEY);
+function renderUserMapsGrid(selectedMaps = []) {
+  const selectedSet = new Set(
+    Array.isArray(selectedMaps) ? selectedMaps.map((m) => String(m).toLowerCase()) : []
+  );
+
+  userMapsGridEl.replaceChildren();
+
+  for (const mapName of CS2_MAP_POOL) {
+    const isChecked = selectedSet.has(mapName.toLowerCase());
+    const label = document.createElement("label");
+    label.className = isChecked ? "map-chip checked" : "map-chip";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = mapName;
+    checkbox.checked = isChecked;
+
+    checkbox.addEventListener("change", () => {
+      label.classList.toggle("checked", checkbox.checked);
+      void saveSelectedUserMaps();
+    });
+
+    const text = document.createElement("span");
+    text.textContent = mapName;
+
+    label.append(checkbox, text);
+    userMapsGridEl.append(label);
+  }
+}
+
+async function saveSelectedUserMaps() {
+  const checkedBoxes = userMapsGridEl.querySelectorAll('input[type="checkbox"]:checked');
+  const userBannedMaps = Array.from(checkedBoxes).map((el) => el.value);
+
+  try {
+    await chrome.storage.local.set({ userBannedMaps });
+    setActionStatus(
+      userBannedMaps.length > 0
+        ? `Zapisano mapy User Ban (${userBannedMaps.length}).`
+        : "Wyczyszczono listę map User Ban.",
+      "ok"
+    );
+  } catch (error) {
+    setActionStatus(`Błąd zapisu map: ${error.message}`, "err");
+  }
+}
+
+async function saveAutomationToggles() {
+  const autoAcceptEnabled = autoAcceptToggleEl.checked;
+  const analyzerBanEnabled = analyzerBanToggleEl.checked;
+  const userBanEnabled = userBanToggleEl.checked;
+
+  try {
+    await chrome.storage.local.set({
+      autoAcceptEnabled,
+      analyzerBanEnabled,
+      userBanEnabled,
+      autoMapBanMode: deriveAutoMapBanMode(analyzerBanEnabled, userBanEnabled),
+    });
+    setActionStatus("Zapisano ustawienia automatyzacji.", "ok");
+  } catch (error) {
+    setActionStatus(`Błąd zapisu ustawień: ${error.message}`, "err");
+  }
+}
+
+async function loadInitialState() {
+  const result = await chrome.storage.local.get([USER_TOKEN_KEY, ...SETTINGS_KEYS]);
+
   const token = typeof result?.[USER_TOKEN_KEY] === "string"
     ? result[USER_TOKEN_KEY].trim()
     : "";
-
   tokenInputEl.value = token;
   renderPairStatus(token);
+
+  autoAcceptToggleEl.checked = Boolean(result?.autoAcceptEnabled);
+  analyzerBanToggleEl.checked = Boolean(result?.analyzerBanEnabled);
+  userBanToggleEl.checked = Boolean(result?.userBanEnabled);
+  renderUserMapsGrid(result?.userBannedMaps || []);
 }
 
 async function handleTokenSubmit(event) {
@@ -136,7 +244,29 @@ async function handleManualSend() {
   }
 }
 
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") {
+    return;
+  }
+
+  if (changes.autoAcceptEnabled) {
+    autoAcceptToggleEl.checked = Boolean(changes.autoAcceptEnabled.newValue);
+  }
+  if (changes.analyzerBanEnabled) {
+    analyzerBanToggleEl.checked = Boolean(changes.analyzerBanEnabled.newValue);
+  }
+  if (changes.userBanEnabled) {
+    userBanToggleEl.checked = Boolean(changes.userBanEnabled.newValue);
+  }
+  if (changes.userBannedMaps) {
+    renderUserMapsGrid(changes.userBannedMaps.newValue || []);
+  }
+});
+
 tokenFormEl.addEventListener("submit", handleTokenSubmit);
 manualSendBtnEl.addEventListener("click", handleManualSend);
+autoAcceptToggleEl.addEventListener("change", () => void saveAutomationToggles());
+analyzerBanToggleEl.addEventListener("change", () => void saveAutomationToggles());
+userBanToggleEl.addEventListener("change", () => void saveAutomationToggles());
 
-void loadSavedToken();
+void loadInitialState();

@@ -5,7 +5,7 @@ export const ACTIVE_DUTY_MAPS = [
   "Inferno",
   "Mirage",
   "Nuke",
-  "Train",
+  "Cache",
 ];
 
 const MAP_ALIASES = new Map([

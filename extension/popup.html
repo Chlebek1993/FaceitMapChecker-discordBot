@@ -11,7 +11,7 @@
 
       body {
         margin: 0;
-        width: 320px;
+        width: 340px;
         padding: 14px;
         background: #141418;
         color: #f4f4f5;
@@ -19,11 +19,41 @@
         font-size: 13px;
       }
 
+      body.tab-mode {
+        width: 100%;
+        min-height: 100vh;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        padding: 32px 16px;
+      }
+
+      .container {
+        width: 100%;
+      }
+
+      body.tab-mode .container {
+        max-width: 420px;
+        padding: 18px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: #18181d;
+      }
+
       .title {
         margin: 0 0 10px;
         font-size: 15px;
         font-weight: 700;
         color: #ffffff;
+      }
+
+      .section-title {
+        margin: 0 0 8px;
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #a1a1aa;
       }
 
       .badge {
@@ -49,7 +79,7 @@
         color: #fde68a;
       }
 
-      label {
+      label.field-label {
         display: block;
         margin-bottom: 6px;
         font-size: 12px;
@@ -103,7 +133,94 @@
       .divider {
         height: 1px;
         background: rgba(255, 255, 255, 0.1);
-        margin: 14px 0;
+        margin: 12px 0;
+      }
+
+      .toggle-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .toggle-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.03);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .toggle-item:hover {
+        border-color: rgba(255, 255, 255, 0.18);
+      }
+
+      .toggle-meta {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .toggle-name {
+        font-size: 12px;
+        font-weight: 600;
+        color: #f4f4f5;
+      }
+
+      .toggle-desc {
+        font-size: 11px;
+        color: #a1a1aa;
+      }
+
+      input[type="checkbox"] {
+        accent-color: #ff5500;
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .maps-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+
+      .map-chip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 9px;
+        border-radius: 8px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: #1c1c22;
+        font-size: 12px;
+        font-weight: 500;
+        color: #e4e4e7;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .map-chip:hover {
+        border-color: rgba(255, 85, 0, 0.55);
+      }
+
+      .map-chip.checked {
+        border-color: rgba(255, 85, 0, 0.7);
+        background: rgba(255, 85, 0, 0.14);
+        color: #ffffff;
+      }
+
+      .hint {
+        margin: 6px 0 0;
+        font-size: 11px;
+        line-height: 1.35;
+        color: #a1a1aa;
       }
 
       .secondary-btn {
@@ -121,6 +238,7 @@
         line-height: 1.4;
         color: #a1a1aa;
         word-break: break-word;
+        min-height: 16px;
       }
 
       .status.ok {
@@ -133,30 +251,69 @@
     </style>
   </head>
   <body>
-    <h1 class="title">FACEIT Map Analyzer</h1>
+    <main class="container">
+      <h1 class="title">FACEIT Map Analyzer</h1>
 
-    <div id="pairStatus" class="badge unlinked">Sprawdzanie statusu...</div>
+      <div id="pairStatus" class="badge unlinked">Sprawdzanie statusu...</div>
 
-    <form id="tokenForm">
-      <label for="tokenInput">Token Discord (/link)</label>
-      <div class="row">
-        <input
-          id="tokenInput"
-          type="text"
-          placeholder="np. A7K9P2M4"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <button id="saveTokenBtn" type="submit">Zapisz</button>
+      <form id="tokenForm">
+        <label class="field-label" for="tokenInput">Token Discord (/link)</label>
+        <div class="row">
+          <input
+            id="tokenInput"
+            type="text"
+            placeholder="np. A7K9P2M4"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button id="saveTokenBtn" type="submit">Zapisz</button>
+        </div>
+      </form>
+
+      <div class="divider"></div>
+
+      <h2 class="section-title">Automatyzacja w lobby (opcjonalna)</h2>
+      <div class="toggle-list">
+        <label class="toggle-item" for="autoAcceptToggle">
+          <span class="toggle-meta">
+            <span class="toggle-name">Auto-accept game</span>
+            <span class="toggle-desc">Automatycznie akceptuje gotowy mecz</span>
+          </span>
+          <input id="autoAcceptToggle" type="checkbox" />
+        </label>
+
+        <label class="toggle-item" for="analyzerBanToggle">
+          <span class="toggle-meta">
+            <span class="toggle-name">AutoMapBan: AnalyzerBan</span>
+            <span class="toggle-desc">Banuje od najgorszej mapy wg analizy</span>
+          </span>
+          <input id="analyzerBanToggle" type="checkbox" />
+        </label>
+
+        <label class="toggle-item" for="userBanToggle">
+          <span class="toggle-meta">
+            <span class="toggle-name">AutoMapBan: User Ban</span>
+            <span class="toggle-desc">Banuje wybrane poniżej mapy</span>
+          </span>
+          <input id="userBanToggle" type="checkbox" />
+        </label>
       </div>
-    </form>
 
-    <div class="divider"></div>
+      <div class="divider" id="user-ban"></div>
 
-    <button id="manualSendBtn" type="button" class="secondary-btn">
-      Wyślij analizę dla bieżącej karty
-    </button>
-    <div id="actionStatus" class="status"></div>
+      <h2 class="section-title">Mapy do zbanowania (User Ban)</h2>
+      <div id="userMapsGrid" class="maps-grid"></div>
+      <p class="hint">
+        Zaznaczone mapy będą banowane automatycznie w fazie veto, gdy włączony jest tryb User Ban (PPM na ikonę lub przełącznik wyżej).
+      </p>
+
+      <div class="divider"></div>
+
+      <button id="manualSendBtn" type="button" class="secondary-btn">
+        Wyślij analizę dla bieżącej karty
+      </button>
+      <div id="actionStatus" class="status"></div>
+    </main>
 
     <script src="popup.js"></script>
   </body>

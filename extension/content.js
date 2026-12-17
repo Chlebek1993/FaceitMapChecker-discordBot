@@ -8,10 +8,55 @@
   const ROOM_PATH_REGEX = /\/room\/([^/?#]+)/i;
   const SESSION_STORAGE_KEY = "faceitDiscordAnalyzerSentMatches";
 
+  const AUTO_ACCEPT_COOLDOWN_MS = 8000;
+  const AUTO_BAN_COOLDOWN_MS = 650;
+  const MAP_BAN_RETRY_COOLDOWN_MS = 5000;
+  const AUTOMATION_DEBOUNCE_MS = 180;
+
+  const MAP_ALIASES = new Map([
+    ["de_ancient", "Ancient"],
+    ["ancient", "Ancient"],
+    ["de_anubis", "Anubis"],
+    ["anubis", "Anubis"],
+    ["de_dust2", "Dust2"],
+    ["de_dust_2", "Dust2"],
+    ["dust2", "Dust2"],
+    ["dust 2", "Dust2"],
+    ["de_inferno", "Inferno"],
+    ["inferno", "Inferno"],
+    ["de_mirage", "Mirage"],
+    ["mirage", "Mirage"],
+    ["de_nuke", "Nuke"],
+    ["nuke", "Nuke"],
+    ["de_train", "Train"],
+    ["train", "Train"],
+    ["de_overpass", "Overpass"],
+    ["overpass", "Overpass"],
+    ["de_vertigo", "Vertigo"],
+    ["vertigo", "Vertigo"],
+    ["de_cache", "Cache"],
+    ["cache", "Cache"],
+  ]);
+
   let currentUrl = window.location.href;
   let currentMatchId = null;
   let isLoading = false;
   let statusResetTimer = null;
+  let automationDebounceTimer = null;
+
+  let automationSettings = {
+    autoAcceptEnabled: false,
+    analyzerBanEnabled: false,
+    userBanEnabled: false,
+    autoMapBanMode: "off",
+    userBannedMaps: [],
+  };
+
+  let lastAutoAcceptAt = 0;
+  let lastAutoBanAt = 0;
+  const clickedAcceptButtons = new WeakSet();
+  const matchAnalysisById = new Map();
+  const bannedMapsAttemptedByMatch = new Map();
 
   const autoAttemptedMatchIds = new Set();
 
@@ -369,6 +414,11 @@
     if (result.ok) {
       markSessionMatch(matchId);
 
+      if (result.data?.analysis) {
+        matchAnalysisById.set(matchId, result.data.analysis);
+        scheduleAutomationCheck();
+      }
+
       if (result.deduplicated) {
         setStatus("success", "Mecz był już wcześniej wysłany na Discord.");
         return;
@@ -527,6 +577,497 @@
     }
   }
 
+  function normalizeCs2MapName(rawText) {
+    if (typeof rawText !== "string") {
+      return null;
+    }
+
+    const cleaned = rawText.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+    if (!cleaned) {
+      return null;
+    }
+
+    if (MAP_ALIASES.has(cleaned)) {
+      return MAP_ALIASES.get(cleaned);
+    }
+
+    const underscoreKey = cleaned.replace(/\s+/g, "_");
+    if (MAP_ALIASES.has(underscoreKey)) {
+      return MAP_ALIASES.get(underscoreKey);
+    }
+
+    return null;
+  }
+
+  function extractSingleMapNameFromText(rawText) {
+    if (typeof rawText !== "string" || !rawText.trim()) {
+      return null;
+    }
+
+    const found = new Set();
+    const lower = rawText.toLowerCase();
+    const patterns = [
+      { map: "Ancient", regex: /\b(de_)?ancient\b/i },
+      { map: "Anubis", regex: /\b(de_)?anubis\b/i },
+      { map: "Dust2", regex: /\b(de_)?dust\s?_?2\b/i },
+      { map: "Inferno", regex: /\b(de_)?inferno\b/i },
+      { map: "Mirage", regex: /\b(de_)?mirage\b/i },
+      { map: "Nuke", regex: /\b(de_)?nuke\b/i },
+      { map: "Train", regex: /\b(de_)?train\b/i },
+      { map: "Overpass", regex: /\b(de_)?overpass\b/i },
+      { map: "Vertigo", regex: /\b(de_)?vertigo\b/i },
+      { map: "Cache", regex: /\b(de_)?cache\b/i },
+    ];
+
+    for (const item of patterns) {
+      if (item.regex.test(lower)) {
+        found.add(item.map);
+      }
+    }
+
+    if (found.size !== 1) {
+      return null;
+    }
+    return [...found][0];
+  }
+
+  function isElementInteractable(el) {
+    if (!el || !el.isConnected) {
+      return false;
+    }
+    if (el.closest(`#${HOST_ID}`)) {
+      return false;
+    }
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+
+    try {
+      if (typeof window.getComputedStyle === "function") {
+        const style = window.getComputedStyle(el);
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.pointerEvents === "none" ||
+          style.opacity === "0"
+        ) {
+          return false;
+        }
+      }
+      if (typeof el.getBoundingClientRect === "function") {
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) {
+          return false;
+        }
+      }
+    } catch {
+      // Ignore layout/style read errors in non-standard environments.
+    }
+
+    return true;
+  }
+
+  function getNormalizedElementText(el) {
+    const text = (el?.innerText || el?.textContent || "").trim().replace(/\s+/g, " ");
+    return text;
+  }
+
+  function isCookieConsentButton(el, textLower) {
+    if (
+      /cookie|wszystk|all|privacy|terms|zgadzam|polityk/i.test(textLower)
+    ) {
+      return true;
+    }
+    return Boolean(
+      el.closest('#onetrust-banner-sdk, [id*="cookie" i], [class*="cookie" i], [aria-label*="cookie" i]')
+    );
+  }
+
+  function findAutoAcceptButton() {
+    const candidates = document.querySelectorAll('button, [role="button"]');
+    const exactAcceptLabels = new Set([
+      "accept",
+      "accept match",
+      "akceptuj",
+      "akceptuj mecz",
+      "zaakceptuj",
+    ]);
+
+    for (const el of candidates) {
+      if (!isElementInteractable(el)) {
+        continue;
+      }
+
+      const text = getNormalizedElementText(el);
+      const textLower = text.toLowerCase();
+      const ariaLower = (el.getAttribute("aria-label") || "").trim().toLowerCase();
+      const testIdLower = (el.getAttribute("data-testid") || "").trim().toLowerCase();
+
+      if (isCookieConsentButton(el, `${textLower} ${ariaLower}`)) {
+        continue;
+      }
+
+      if (
+        testIdLower.includes("accept-match") ||
+        testIdLower === "accept" ||
+        el.closest('[data-testid*="match-ready" i]')
+      ) {
+        if (
+          exactAcceptLabels.has(textLower) ||
+          textLower === "ready" ||
+          textLower === "gotowy" ||
+          ariaLower.includes("accept") ||
+          ariaLower.includes("akceptuj")
+        ) {
+          return el;
+        }
+      }
+
+      if (exactAcceptLabels.has(textLower) || exactAcceptLabels.has(ariaLower)) {
+        return el;
+      }
+
+      const dialog = el.closest('[role="dialog"], [aria-modal="true"]');
+      if (dialog) {
+        const dialogText = getNormalizedElementText(dialog).toLowerCase();
+        if (
+          /\b(match|mecz|ready|gotow|queue|kolejk)\b/i.test(dialogText) &&
+          (textLower === "accept" || textLower === "akceptuj" || textLower === "ready")
+        ) {
+          return el;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function tryAutoAccept() {
+    if (!automationSettings.autoAcceptEnabled) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - lastAutoAcceptAt < AUTO_ACCEPT_COOLDOWN_MS) {
+      return false;
+    }
+
+    const acceptBtn = findAutoAcceptButton();
+    if (!acceptBtn || clickedAcceptButtons.has(acceptBtn)) {
+      return false;
+    }
+
+    clickedAcceptButtons.add(acceptBtn);
+    lastAutoAcceptAt = now;
+    acceptBtn.click();
+
+    if (statusEl && buttonEl) {
+      setStatus("success", "Auto-accept: zaakceptowano mecz!");
+    }
+    return true;
+  }
+
+  function resolveMapForBanButton(btn) {
+    const ownHint = [
+      getNormalizedElementText(btn),
+      btn.getAttribute("aria-label") || "",
+      btn.getAttribute("data-testid") || "",
+      btn.getAttribute("title") || "",
+    ].join(" ");
+
+    const directMap = extractSingleMapNameFromText(ownHint);
+    if (directMap) {
+      return directMap;
+    }
+
+    let node = btn.parentElement;
+    for (let depth = 0; node && depth < 4; depth += 1) {
+      const cardText = getNormalizedElementText(node);
+      if (cardText.length <= 160) {
+        const cardMap = extractSingleMapNameFromText(cardText);
+        if (cardMap) {
+          return cardMap;
+        }
+      }
+      node = node.parentElement;
+    }
+
+    return null;
+  }
+
+  function hasBanContextAroundButton(btn) {
+    const ownHint = [
+      getNormalizedElementText(btn),
+      btn.getAttribute("aria-label") || "",
+      btn.getAttribute("data-testid") || "",
+    ].join(" ");
+
+    if (/\b(unban|banned|zbanowana|picked|wybrana)\b/i.test(ownHint)) {
+      return false;
+    }
+
+    if (/\b(ban|zbanuj|veto)\b/i.test(ownHint)) {
+      return !/\bpick\b/i.test(ownHint);
+    }
+
+    let node = btn.parentElement;
+    for (let depth = 0; node && depth < 5; depth += 1) {
+      const sectionText = getNormalizedElementText(node);
+      if (sectionText.length > 0 && sectionText.length <= 400) {
+        if (
+          /\b(ban|banning|zbanuj|banowanie|veto)\b/i.test(sectionText) &&
+          !/\b(pick|wybierz)\b/i.test(sectionText)
+        ) {
+          return true;
+        }
+      }
+      node = node.parentElement;
+    }
+
+    return false;
+  }
+
+  function findBannableMapsInDom() {
+    const mapToButton = new Map();
+    const candidates = document.querySelectorAll('button, [role="button"]');
+
+    for (const btn of candidates) {
+      if (!isElementInteractable(btn)) {
+        continue;
+      }
+
+      if (!hasBanContextAroundButton(btn)) {
+        continue;
+      }
+
+      const mapName = resolveMapForBanButton(btn);
+      if (!mapName || mapToButton.has(mapName)) {
+        continue;
+      }
+
+      mapToButton.set(mapName, btn);
+    }
+
+    return mapToButton;
+  }
+
+  function extractEntryAdvantageScore(entry) {
+    if (!entry || typeof entry !== "object") {
+      return 0;
+    }
+    if (typeof entry.advantageScore === "number" && Number.isFinite(entry.advantageScore)) {
+      return entry.advantageScore;
+    }
+    if (typeof entry.score === "number" && Number.isFinite(entry.score)) {
+      return entry.score;
+    }
+    const wr1 = entry?.team1?.winRate;
+    const wr2 = entry?.team2?.winRate;
+    if (typeof wr1 === "number" && typeof wr2 === "number") {
+      return wr1 - wr2;
+    }
+    return 0;
+  }
+
+  /**
+   * Builds map ban priority from worst (red/bans) through neutral (yellow) to best (green/topPicks).
+   */
+  function buildAnalyzerBanOrder(analysis) {
+    if (!analysis || typeof analysis !== "object") {
+      return [];
+    }
+
+    const ordered = [];
+    const seen = new Set();
+    const addSorted = (list) => {
+      if (!Array.isArray(list)) {
+        return;
+      }
+      const sorted = [...list].sort(
+        (a, b) => extractEntryAdvantageScore(a) - extractEntryAdvantageScore(b)
+      );
+      for (const item of sorted) {
+        const name = normalizeCs2MapName(item?.map || item?.name || "");
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          ordered.push(name);
+        }
+      }
+    };
+
+    if (
+      Array.isArray(analysis.bans) ||
+      Array.isArray(analysis.neutral) ||
+      Array.isArray(analysis.topPicks)
+    ) {
+      addSorted(analysis.bans);
+      addSorted(analysis.neutral);
+      addSorted(analysis.topPicks);
+    }
+
+    if (Array.isArray(analysis.maps)) {
+      addSorted(analysis.maps);
+    }
+
+    return ordered;
+  }
+
+  function getMatchBanAttemptMap(matchId) {
+    let attempts = bannedMapsAttemptedByMatch.get(matchId);
+    if (!attempts) {
+      attempts = new Map();
+      bannedMapsAttemptedByMatch.set(matchId, attempts);
+    }
+    return attempts;
+  }
+
+  function ensureMatchAnalysisLoaded(matchId) {
+    if (!matchId || matchAnalysisById.has(matchId)) {
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(
+        { type: "GET_MATCH_ANALYSIS", matchId },
+        (response) => {
+          if (chrome.runtime?.lastError) {
+            return;
+          }
+          if (response?.ok && response.analysis && !matchAnalysisById.has(matchId)) {
+            matchAnalysisById.set(matchId, response.analysis);
+            scheduleAutomationCheck();
+          }
+        }
+      );
+    } catch {
+      // Ignore messaging errors.
+    }
+  }
+
+  function tryAutoMapBan() {
+    if (!currentMatchId) {
+      return false;
+    }
+
+    const { analyzerBanEnabled, userBanEnabled, userBannedMaps } = automationSettings;
+    if (!analyzerBanEnabled && !userBanEnabled) {
+      return false;
+    }
+
+    const now = Date.now();
+    if (now - lastAutoBanAt < AUTO_BAN_COOLDOWN_MS) {
+      return false;
+    }
+
+    const bannableMaps = findBannableMapsInDom();
+    if (bannableMaps.size === 0) {
+      return false;
+    }
+
+    const banCandidates = [];
+    const seenCandidates = new Set();
+
+    if (userBanEnabled && Array.isArray(userBannedMaps)) {
+      for (const rawMap of userBannedMaps) {
+        const mapName = normalizeCs2MapName(rawMap);
+        if (mapName && !seenCandidates.has(mapName)) {
+          seenCandidates.add(mapName);
+          banCandidates.push({ mapName, modeLabel: "User Ban" });
+        }
+      }
+    }
+
+    if (analyzerBanEnabled) {
+      let analysis = matchAnalysisById.get(currentMatchId);
+      if (!analysis) {
+        ensureMatchAnalysisLoaded(currentMatchId);
+      } else {
+        for (const mapName of buildAnalyzerBanOrder(analysis)) {
+          if (!seenCandidates.has(mapName)) {
+            seenCandidates.add(mapName);
+            banCandidates.push({ mapName, modeLabel: "AnalyzerBan" });
+          }
+        }
+      }
+    }
+
+    if (banCandidates.length === 0) {
+      return false;
+    }
+
+    const attemptedForMatch = getMatchBanAttemptMap(currentMatchId);
+
+    for (const candidate of banCandidates) {
+      const btn = bannableMaps.get(candidate.mapName);
+      if (!btn) {
+        continue;
+      }
+
+      const lastAttempt = attemptedForMatch.get(candidate.mapName) || 0;
+      if (now - lastAttempt < MAP_BAN_RETRY_COOLDOWN_MS) {
+        continue;
+      }
+
+      attemptedForMatch.set(candidate.mapName, now);
+      lastAutoBanAt = now;
+      btn.click();
+
+      if (statusEl && buttonEl) {
+        setStatus("success", `AutoBan (${candidate.modeLabel}): ${candidate.mapName}`);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  function runAutomationChecks() {
+    try {
+      tryAutoAccept();
+      tryAutoMapBan();
+    } catch {
+      // Never break FACEIT page interaction on DOM edge cases.
+    }
+  }
+
+  function scheduleAutomationCheck() {
+    if (automationDebounceTimer !== null) {
+      return;
+    }
+    automationDebounceTimer = setTimeout(() => {
+      automationDebounceTimer = null;
+      runAutomationChecks();
+    }, AUTOMATION_DEBOUNCE_MS);
+  }
+
+  function applyAutomationSettings(raw = {}) {
+    automationSettings = {
+      autoAcceptEnabled: Boolean(raw.autoAcceptEnabled),
+      analyzerBanEnabled: Boolean(raw.analyzerBanEnabled),
+      userBanEnabled: Boolean(raw.userBanEnabled),
+      autoMapBanMode: typeof raw.autoMapBanMode === "string" ? raw.autoMapBanMode : "off",
+      userBannedMaps: Array.isArray(raw.userBannedMaps) ? raw.userBannedMaps : [],
+    };
+    scheduleAutomationCheck();
+  }
+
+  async function loadAutomationSettings() {
+    try {
+      if (!chrome.storage?.local) {
+        return;
+      }
+      const raw = await chrome.storage.local.get([
+        "autoAcceptEnabled",
+        "analyzerBanEnabled",
+        "userBanEnabled",
+        "autoMapBanMode",
+        "userBannedMaps",
+      ]);
+      applyAutomationSettings(raw || {});
+    } catch {
+      // Ignore storage access errors in restricted contexts.
+    }
+  }
+
   function syncWithUrl(nextUrl = window.location.href) {
     currentUrl = nextUrl;
     const detectedMatchId = extractMatchId(nextUrl);
@@ -547,9 +1088,11 @@
       }
       void runAnalysis(detectedMatchId, { force: false });
     }
+    scheduleAutomationCheck();
   }
 
   function init() {
+    void loadAutomationSettings();
     syncWithUrl(window.location.href);
 
     window.addEventListener("popstate", () => {
@@ -562,6 +1105,24 @@
       });
     }
 
+    if (chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName !== "local") {
+          return;
+        }
+        const relevant = [
+          "autoAcceptEnabled",
+          "analyzerBanEnabled",
+          "userBanEnabled",
+          "autoMapBanMode",
+          "userBannedMaps",
+        ];
+        if (relevant.some((key) => Boolean(changes?.[key]))) {
+          void loadAutomationSettings();
+        }
+      });
+    }
+
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "FACEIT_URL_CHANGED") {
         syncWithUrl(message.url || window.location.href);
@@ -570,6 +1131,12 @@
 
       if (message?.type === "USER_TOKEN_UPDATED") {
         clearSessionMatches();
+        matchAnalysisById.clear();
+        return false;
+      }
+
+      if (message?.type === "AUTOMATION_SETTINGS_UPDATED") {
+        applyAutomationSettings(message.settings || {});
         return false;
       }
 
@@ -588,6 +1155,8 @@
       const observer = new MutationObserver(() => {
         if (window.location.href !== currentUrl) {
           syncWithUrl(window.location.href);
+        } else {
+          scheduleAutomationCheck();
         }
       });
       observer.observe(document.documentElement, {
@@ -596,14 +1165,17 @@
       });
     }
 
-    // Polling fallback handles MAIN-world history.pushState/replaceState across Chrome & Opera.
+    // Polling fallback handles MAIN-world history.pushState/replaceState and periodic lobby checks.
     setInterval(() => {
       if (window.location.href !== currentUrl) {
         syncWithUrl(window.location.href);
-      } else if (currentMatchId && !document.getElementById(HOST_ID)) {
-        mountWidget();
+      } else {
+        if (currentMatchId && !document.getElementById(HOST_ID)) {
+          mountWidget();
+        }
+        runAutomationChecks();
       }
-    }, 400);
+    }, 500);
   }
 
   if (document.readyState === "loading") {
