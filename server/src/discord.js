@@ -429,19 +429,35 @@ export async function sendMatchEmbed({
   }
 
   if (targetUserId) {
-    const user = await client.users.fetch(targetUserId);
     try {
+      const user = await client.users.fetch(targetUserId);
       const dmMessage = await user.send({ embeds: [embed] });
+      console.log(
+        `[Discord][DM] Wysłano analizę matchId=${matchId} do discordUserId=${targetUserId} messageId=${dmMessage.id}`
+      );
       return dmMessage.id;
     } catch (error) {
+      const code = error?.code ?? "-";
+      const status = error?.status ?? "-";
+      console.error(
+        `[Discord][DM] Nie udało się wysłać DM do discordUserId=${targetUserId} (matchId=${matchId}) code=${code} status=${status}: ${error?.message}`
+      );
+
       if (error?.code === 50007) {
         const dmError = new Error(
-          "Nie udało się wysłać analizy na DM — użytkownik ma zablokowane prywatne wiadomości od bota."
+          "Nie udało się wysłać analizy na DM (50007 Cannot send messages to this user) — użytkownik ma zablokowane prywatne wiadomości od bota."
         );
         dmError.statusCode = 403;
+        dmError.discordCode = 50007;
         throw dmError;
       }
-      throw error;
+
+      const dmError = new Error(
+        `Błąd wysyłania DM do użytkownika ${targetUserId} (code=${code}): ${error?.message || "nieznany błąd"}`
+      );
+      dmError.statusCode = typeof error?.status === "number" ? error.status : 502;
+      dmError.discordCode = error?.code;
+      throw dmError;
     }
   }
 

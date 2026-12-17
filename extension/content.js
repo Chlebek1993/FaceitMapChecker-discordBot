@@ -425,8 +425,9 @@
       }
 
       const playersCount = result.data?.playersCount;
+      const targetLabel = result.data?.deliveryMode === "dm" ? "na DM" : "na kanał";
       const suffix = typeof playersCount === "number" ? ` (${playersCount} graczy)` : "";
-      setStatus("success", `Wysłano na Discord!${suffix}`);
+      setStatus("success", `Wysłano ${targetLabel}!${suffix}`);
     } else {
       if (!force) {
         autoAttemptedMatchIds.delete(matchId);

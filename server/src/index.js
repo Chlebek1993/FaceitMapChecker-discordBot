@@ -38,15 +38,21 @@ app.post("/analyze-match", async (req, res) => {
   }
 
   const rawUserToken = req.body?.userToken;
-  const userToken = typeof rawUserToken === "string" ? rawUserToken.trim() : "";
+  const userToken = typeof rawUserToken === "string"
+    ? rawUserToken.trim().replace(/^`+|`+$/g, "").trim()
+    : "";
+  const hasToken = userToken.length > 0;
   const rawDetectedNick = req.body?.detectedFaceitNick;
   const detectedFaceitNick =
     typeof rawDetectedNick === "string" ? rawDetectedNick.trim() : "";
 
   let userLink = null;
-  if (userToken) {
+  if (hasToken) {
     userLink = getUserLinkByToken(userToken);
     if (!userLink) {
+      console.warn(
+        `[POST /analyze-match] matchId=${matchId} hasToken=true userLinkFound=false discordUserId=- dmResult=rejected(unknown-token)`
+      );
       return res.status(404).json({
         ok: false,
         error: "Nieprawidłowy lub nieznany userToken. Użyj /link na Discordzie, aby wygenerować token.",
@@ -55,6 +61,12 @@ app.post("/analyze-match", async (req, res) => {
   }
 
   const targetUserId = userLink?.discordUserId || null;
+  console.log(
+    `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
+    `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
+    `detectedNick=${detectedFaceitNick || "-"}`
+  );
+
   const missingEnv = getMissingConfigVars().filter(
     (varName) => !(targetUserId && varName === "DISCORD_CHANNEL_ID")
   );
@@ -71,13 +83,6 @@ app.post("/analyze-match", async (req, res) => {
     const { matchDetails, isUserTeamFirst, matchedBy } = orientMatchDetailsForPlayer(
       rawMatchDetails,
       [userLink?.faceitNick, detectedFaceitNick]
-    );
-
-    console.log(
-      `[POST /analyze-match] matchId=${matchId} mode=${targetUserId ? "dm" : "channel"} ` +
-      `linkedNick=${userLink?.faceitNick || "-"} detectedNick=${detectedFaceitNick || "-"} ` +
-      `isUserTeamFirst=${isUserTeamFirst} matchedBy=${matchedBy || "-"} ` +
-      `teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
     );
 
     const statsBatch = await fetchPlayersStatsBatch(
@@ -109,6 +114,14 @@ app.post("/analyze-match", async (req, res) => {
       statsMeta,
     });
 
+    console.log(
+      `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
+      `discordUserId=${targetUserId || "-"} deliveryMode=${targetUserId ? "dm" : "channel"} ` +
+      `dmResult=${targetUserId ? "sent" : "skipped(no-token)"} ` +
+      `linkedNick=${userLink?.faceitNick || "-"} isUserTeamFirst=${isUserTeamFirst} ` +
+      `matchedBy=${matchedBy || "-"} teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
+    );
+
     return res.json({
       ok: true,
       matchId: matchDetails.matchId,
@@ -129,7 +142,11 @@ app.post("/analyze-match", async (req, res) => {
         ? error.statusCode
         : error?.statusCode || 500;
 
-    console.error(`[POST /analyze-match] Błąd dla matchId=${matchId}:`, error.message);
+    console.error(
+      `[POST /analyze-match] Błąd matchId=${matchId} hasToken=${hasToken} ` +
+      `discordUserId=${targetUserId || "-"} dmResult=${targetUserId ? `failed(code=${error?.discordCode || error?.code || statusCode})` : "skipped(no-token)"}:`,
+      error.message
+    );
 
     return res.status(statusCode).json({
       ok: false,

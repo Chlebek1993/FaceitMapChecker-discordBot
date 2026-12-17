@@ -265,11 +265,16 @@ if (chrome.contextMenus?.onClicked) {
   });
 }
 
+function cleanUserToken(raw) {
+  return typeof raw === "string"
+    ? raw.trim().replace(/^`+|`+$/g, "").trim()
+    : "";
+}
+
 async function getStoredUserToken() {
   try {
     const result = await chrome.storage.local.get(USER_TOKEN_KEY);
-    const token = result?.[USER_TOKEN_KEY];
-    return typeof token === "string" ? token.trim() : "";
+    return cleanUserToken(result?.[USER_TOKEN_KEY]);
   } catch {
     return "";
   }
@@ -293,25 +298,47 @@ async function getAnalyzedMatches() {
   }
 }
 
-async function hasMatchBeenAnalyzed(matchId) {
+function getEntryTimestamp(entry) {
+  if (typeof entry === "number") {
+    return entry;
+  }
+  if (entry && typeof entry === "object" && typeof entry.timestamp === "number") {
+    return entry.timestamp;
+  }
+  return null;
+}
+
+async function hasMatchBeenAnalyzed(matchId, hasUserToken) {
   const matches = await getAnalyzedMatches();
-  const timestamp = matches[matchId];
-  if (typeof timestamp !== "number") {
+  const entry = matches[matchId];
+  const timestamp = getEntryTimestamp(entry);
+  if (timestamp === null || Date.now() - timestamp > MATCH_TTL_MS) {
     return false;
   }
 
-  return Date.now() - timestamp <= MATCH_TTL_MS;
+  // Do not let an old pre-token (channel) entry block DM delivery once userToken is set.
+  const entryHadToken = Boolean(
+    entry && typeof entry === "object" && entry.hasUserToken
+  );
+  if (hasUserToken && !entryHadToken) {
+    return false;
+  }
+
+  return true;
 }
 
-async function markMatchAnalyzed(matchId) {
+async function markMatchAnalyzed(matchId, { hasUserToken = false } = {}) {
   try {
     const matches = await getAnalyzedMatches();
     const now = Date.now();
-    matches[matchId] = now;
+    matches[matchId] = { timestamp: now, hasUserToken: Boolean(hasUserToken) };
 
     const validEntries = Object.entries(matches)
-      .filter(([, ts]) => typeof ts === "number" && now - ts <= MATCH_TTL_MS)
-      .sort((a, b) => b[1] - a[1])
+      .filter(([, value]) => {
+        const ts = getEntryTimestamp(value);
+        return ts !== null && now - ts <= MATCH_TTL_MS;
+      })
+      .sort((a, b) => (getEntryTimestamp(b[1]) || 0) - (getEntryTimestamp(a[1]) || 0))
       .slice(0, MAX_STORED_MATCHES);
 
     await chrome.storage.local.set({
@@ -364,9 +391,13 @@ async function saveCachedMatchAnalysis(matchId, analysis) {
   }
 }
 
-async function postAnalyzeMatch(matchId, { detectedFaceitNick = null } = {}) {
+async function postAnalyzeMatch(
+  matchId,
+  { detectedFaceitNick = null, userToken: explicitToken = "" } = {}
+) {
   try {
-    const userToken = await getStoredUserToken();
+    const storedToken = await getStoredUserToken();
+    const userToken = storedToken || cleanUserToken(explicitToken);
     const payload = { matchId };
 
     if (userToken) {
@@ -397,7 +428,7 @@ async function postAnalyzeMatch(matchId, { detectedFaceitNick = null } = {}) {
       return { ok: false, status: response.status, error: errorMessage, data };
     }
 
-    await markMatchAnalyzed(matchId);
+    await markMatchAnalyzed(matchId, { hasUserToken: Boolean(userToken) });
     if (data?.analysis) {
       await saveCachedMatchAnalysis(matchId, data.analysis);
     }
@@ -412,9 +443,12 @@ async function postAnalyzeMatch(matchId, { detectedFaceitNick = null } = {}) {
 
 async function handleAnalyzeMatch(
   matchId,
-  { detectedFaceitNick = null, force = false } = {}
+  { detectedFaceitNick = null, userToken: explicitToken = "", force = false } = {}
 ) {
-  if (!force && (await hasMatchBeenAnalyzed(matchId))) {
+  const storedToken = await getStoredUserToken();
+  const effectiveToken = storedToken || cleanUserToken(explicitToken);
+
+  if (!force && (await hasMatchBeenAnalyzed(matchId, Boolean(effectiveToken)))) {
     const cachedAnalysis = await getCachedMatchAnalysis(matchId);
     return {
       ok: true,
@@ -427,11 +461,12 @@ async function handleAnalyzeMatch(
     return inFlightRequests.get(matchId);
   }
 
-  const requestPromise = postAnalyzeMatch(matchId, { detectedFaceitNick }).finally(
-    () => {
-      inFlightRequests.delete(matchId);
-    }
-  );
+  const requestPromise = postAnalyzeMatch(matchId, {
+    detectedFaceitNick,
+    userToken: effectiveToken,
+  }).finally(() => {
+    inFlightRequests.delete(matchId);
+  });
 
   inFlightRequests.set(matchId, requestPromise);
   return requestPromise;
@@ -491,9 +526,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     typeof message.detectedFaceitNick === "string"
       ? message.detectedFaceitNick.trim()
       : null;
+  const userToken = cleanUserToken(message.userToken);
   const force = Boolean(message.force);
 
-  handleAnalyzeMatch(matchId, { detectedFaceitNick, force }).then(sendResponse);
+  handleAnalyzeMatch(matchId, { detectedFaceitNick, userToken, force }).then(sendResponse);
 
   return true;
 });

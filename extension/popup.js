@@ -164,12 +164,18 @@ async function loadInitialState() {
   renderUserMapsGrid(result?.userBannedMaps || []);
 }
 
+function cleanTokenInput(raw) {
+  return typeof raw === "string"
+    ? raw.trim().replace(/^`+|`+$/g, "").trim()
+    : "";
+}
+
 async function handleTokenSubmit(event) {
   event.preventDefault();
   saveTokenBtnEl.disabled = true;
 
   try {
-    const cleaned = tokenInputEl.value.trim();
+    const cleaned = cleanTokenInput(tokenInputEl.value);
     tokenInputEl.value = cleaned;
 
     if (cleaned) {
@@ -223,10 +229,20 @@ async function handleManualSend() {
       return;
     }
 
+    const inputToken = cleanTokenInput(tokenInputEl.value);
+    if (inputToken) {
+      const stored = await chrome.storage.local.get(USER_TOKEN_KEY);
+      if (cleanTokenInput(stored?.[USER_TOKEN_KEY]) !== inputToken) {
+        await chrome.storage.local.set({ [USER_TOKEN_KEY]: inputToken });
+        renderPairStatus(inputToken);
+      }
+    }
+
     setActionStatus(`Wysyłanie meczu ${matchId}...`);
     const response = await chrome.runtime.sendMessage({
       type: "ANALYZE_MATCH",
       matchId,
+      userToken: inputToken || undefined,
       detectedFaceitNick,
       force: true,
     });

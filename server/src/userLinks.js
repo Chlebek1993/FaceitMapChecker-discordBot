@@ -12,25 +12,38 @@ const TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const TOKEN_LENGTH = 8;
 
 let state = null;
+let loadedMtimeMs = null;
 let writeQueue = Promise.resolve();
 
 function loadState() {
-  if (state !== null) {
-    return state;
-  }
-
   try {
+    const stat = fs.statSync(LINKS_FILE_PATH);
+    if (state !== null && loadedMtimeMs === stat.mtimeMs) {
+      return state;
+    }
+
     const raw = fs.readFileSync(LINKS_FILE_PATH, "utf8");
     const parsed = JSON.parse(raw);
     state = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    loadedMtimeMs = stat.mtimeMs;
   } catch (error) {
     if (error?.code !== "ENOENT") {
-      console.warn("[UserLinks] Nie udało się odczytać user-links.json:", error.message);
+      console.warn(
+        `[UserLinks] Nie udało się odczytać ${LINKS_FILE_PATH}:`,
+        error.message
+      );
     }
-    state = {};
+    if (state === null) {
+      state = {};
+      loadedMtimeMs = null;
+    }
   }
 
   return state;
+}
+
+export function getLinksFilePath() {
+  return LINKS_FILE_PATH;
 }
 
 function generateUniqueToken(currentMap) {
@@ -51,6 +64,8 @@ async function persistState(snapshotObj) {
   writeQueue = writeQueue.then(async () => {
     await fsPromises.mkdir(DATA_DIR, { recursive: true });
     await fsPromises.writeFile(LINKS_FILE_PATH, `${snapshot}\n`, "utf8");
+    const stat = await fsPromises.stat(LINKS_FILE_PATH);
+    loadedMtimeMs = stat.mtimeMs;
   });
   await writeQueue;
 }
@@ -60,18 +75,24 @@ export function getUserLinkByToken(rawToken) {
     return null;
   }
 
-  const trimmed = rawToken.trim();
+  const trimmed = rawToken.trim().replace(/^`+|`+$/g, "").trim();
   if (!trimmed) {
     return null;
   }
 
   const current = loadState();
   const normalized = trimmed.toUpperCase();
-  const matchedKey = Object.hasOwn(current, trimmed)
+  let matchedKey = Object.hasOwn(current, trimmed)
     ? trimmed
     : Object.hasOwn(current, normalized)
       ? normalized
       : null;
+
+  if (!matchedKey) {
+    matchedKey =
+      Object.keys(current).find((key) => key.trim().toUpperCase() === normalized) ||
+      null;
+  }
 
   if (!matchedKey) {
     return null;
@@ -119,6 +140,7 @@ export async function upsertUserLink({
 
 export function resetUserLinksCacheForTests() {
   state = null;
+  loadedMtimeMs = null;
 }
 
 export function normalizeFaceitNickInput(rawNick) {
