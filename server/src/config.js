@@ -14,10 +14,11 @@ export const config = {
   discordToken: (process.env.DISCORD_TOKEN || "").trim(),
   discordChannelId: (process.env.DISCORD_CHANNEL_ID || "").trim(),
   extensionDownloadUrl: (process.env.EXTENSION_DOWNLOAD_URL || "").trim(),
+  faceitWebhookSecret: (process.env.FACEIT_WEBHOOK_SECRET || "").trim(),
   pollIntervalMs:
-    Number.isFinite(rawPollInterval) && rawPollInterval >= 5000
+    Number.isFinite(rawPollInterval) && rawPollInterval >= 3000
       ? rawPollInterval
-      : 20000,
+      : 5000,
   enableMatchPolling:
     String(process.env.ENABLE_MATCH_POLLING || "true").trim().toLowerCase() !== "false",
 };

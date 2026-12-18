@@ -14,6 +14,7 @@ import {
 } from "./matchService.js";
 import { getUserLinkByToken } from "./userLinks.js";
 import { startMatchWatcher } from "./watcher.js";
+import { handleFaceitWebhook } from "./webhook.js";
 
 const MATCH_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const HOST = "0.0.0.0";
@@ -30,6 +31,8 @@ app.get("/health", (_req, res) => {
     missingEnv: getMissingConfigVars(),
   });
 });
+
+app.post("/webhooks/faceit", handleFaceitWebhook);
 
 app.post("/analyze-match", async (req, res) => {
   const rawMatchId = req.body?.matchId;

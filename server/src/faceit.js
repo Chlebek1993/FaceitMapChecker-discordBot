@@ -304,3 +304,77 @@ export async function fetchPlayerMatchHistory(
   const data = await response.json();
   return Array.isArray(data?.items) ? data.items : [];
 }
+
+const playerHubsCache = new TtlCache(10 * 60 * 1000);
+
+/**
+ * Fetches CS2 hubs a player belongs to (cached 10 min).
+ */
+export async function fetchPlayerHubs(playerId, apiKey) {
+  if (!playerId || !apiKey) {
+    return [];
+  }
+
+  const { value } = await playerHubsCache.getOrFetch(
+    `hubs:${playerId}`,
+    async () => {
+      const url = `${FACEIT_API_BASE}/players/${encodeURIComponent(playerId)}/hubs?limit=10`;
+      const response = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json",
+        },
+      });
+
+      if (response.status === 404) {
+        return [];
+      }
+      if (!response.ok) {
+        if (response.status === 429) {
+          throw new FaceitApiError("Przekroczono limit zapytań FACEIT API (429).", 429);
+        }
+        return [];
+      }
+
+      const data = await response.json();
+      const items = Array.isArray(data?.items) ? data.items : [];
+      return items.filter(
+        (hub) => !hub?.game_id || String(hub.game_id).toLowerCase() === "cs2"
+      );
+    }
+  );
+
+  return value;
+}
+
+/**
+ * Fetches ongoing matches in a FACEIT hub (`GET /data/v4/hubs/{hub_id}/matches?type=ongoing`).
+ */
+export async function fetchHubOngoingMatches(hubId, apiKey, limit = 10) {
+  if (!hubId || !apiKey) {
+    return [];
+  }
+
+  const url = `${FACEIT_API_BASE}/hubs/${encodeURIComponent(hubId)}/matches?type=ongoing&limit=${limit}`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (response.status === 404) {
+    return [];
+  }
+  if (!response.ok) {
+    if (response.status === 429) {
+      throw new FaceitApiError("Przekroczono limit zapytań FACEIT API (429).", 429);
+    }
+    return [];
+  }
+
+  const data = await response.json();
+  return Array.isArray(data?.items) ? data.items : [];
+}

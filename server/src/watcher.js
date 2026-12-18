@@ -2,6 +2,8 @@ import { config } from "./config.js";
 import { isDiscordReady, sendMatchEmbed } from "./discord.js";
 import {
   FaceitApiError,
+  fetchHubOngoingMatches,
+  fetchPlayerHubs,
   fetchPlayerMatchHistory,
   isMatchActiveStatus,
   isMatchPotentiallyActiveHistoryItem,
@@ -49,22 +51,72 @@ function markDmAttemptFailed(matchId, discordUserId) {
   }
 }
 
+function hubMatchContainsPlayer(matchItem, playerId, nickname) {
+  const targetNick = typeof nickname === "string" ? nickname.trim().toLowerCase() : "";
+  for (const side of ["faction1", "faction2"]) {
+    const roster =
+      matchItem?.teams?.[side]?.roster ||
+      matchItem?.teams?.[side]?.players ||
+      [];
+    for (const p of roster) {
+      if (playerId && p?.player_id === playerId) {
+        return true;
+      }
+      if (
+        targetNick &&
+        typeof p?.nickname === "string" &&
+        p.nickname.trim().toLowerCase() === targetNick
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export async function processWatchedUser(user, apiKey = config.faceitApiKey) {
   const playerId = await ensureUserFaceitPlayerId(user, apiKey);
   if (!playerId) {
     return { checked: false, sent: 0 };
   }
 
+  const candidateMatches = [];
+  const seenIds = new Set();
+
   const history = await fetchPlayerMatchHistory(playerId, apiKey, {
     game: "cs2",
     limit: 3,
   });
+  for (const item of history) {
+    if (item?.match_id && isMatchPotentiallyActiveHistoryItem(item) && !seenIds.has(item.match_id)) {
+      seenIds.add(item.match_id);
+      candidateMatches.push(item);
+    }
+  }
+
+  const hubs = await fetchPlayerHubs(playerId, apiKey);
+  for (const hub of hubs) {
+    if (!hub?.hub_id) {
+      continue;
+    }
+    const ongoing = await fetchHubOngoingMatches(hub.hub_id, apiKey, 10);
+    for (const item of ongoing) {
+      if (
+        item?.match_id &&
+        !seenIds.has(item.match_id) &&
+        hubMatchContainsPlayer(item, playerId, user.faceitNick)
+      ) {
+        seenIds.add(item.match_id);
+        candidateMatches.push(item);
+      }
+    }
+  }
 
   let sentCount = 0;
 
-  for (const item of history) {
+  for (const item of candidateMatches) {
     const matchId = item?.match_id;
-    if (!matchId || !isMatchPotentiallyActiveHistoryItem(item)) {
+    if (!matchId) {
       continue;
     }
 
