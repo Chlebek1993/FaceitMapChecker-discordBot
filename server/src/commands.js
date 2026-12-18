@@ -19,63 +19,70 @@ const ALL_INTERACTION_CONTEXTS = [
 
 export const configCommand = new SlashCommandBuilder()
   .setName("config")
-  .setDescription("Ustawia kanał tekstowy do wysyłania analiz meczów FACEIT.")
+  .setDescription("Sets the Discord text channel for FACEIT match analysis embeds.")
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
   .setIntegrationTypes([ApplicationIntegrationType.GuildInstall])
   .setContexts([InteractionContextType.Guild])
   .addChannelOption((option) =>
     option
       .setName("channel")
-      .setDescription("Kanał tekstowy, na który bot ma wysyłać analizy")
+      .setDescription("Text channel for match analysis embeds")
       .addChannelTypes(ChannelType.GuildText)
       .setRequired(true)
   );
 
 export const linkCommand = new SlashCommandBuilder()
   .setName("link")
-  .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i włącza auto-analizę.")
+  .setDescription("Links your Discord account to your FACEIT nickname and enables DM alerts.")
   .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
   .setContexts(ALL_INTERACTION_CONTEXTS)
   .addStringOption((option) =>
     option
       .setName("faceit_nick")
-      .setDescription("Twój dokładny nick na FACEIT")
+      .setDescription("Your exact FACEIT nickname")
       .setMinLength(1)
       .setMaxLength(64)
       .setRequired(true)
   );
 
+export const unlinkCommand = new SlashCommandBuilder()
+  .setName("unlink")
+  .setDescription("Unlinks your FACEIT account and stops automatic DM notifications.")
+  .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
+  .setContexts(ALL_INTERACTION_CONTEXTS);
+
 export const meczCommand = new SlashCommandBuilder()
   .setName("mecz")
-  .setDescription("Analizuje Twój aktywny (lub ostatni) mecz CS2 na FACEIT.")
+  .setDescription("Analyzes your active (or latest) CS2 match on FACEIT.")
   .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
   .setContexts(ALL_INTERACTION_CONTEXTS);
 
 export const autoCommand = new SlashCommandBuilder()
   .setName("auto")
-  .setDescription("Włącza lub wyłącza automatyczne powiadomienia DM o nowych meczach.")
+  .setDescription("Enables or disables automatic DM alerts for new FACEIT matches.")
   .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
   .setContexts(ALL_INTERACTION_CONTEXTS)
   .addStringOption((option) =>
     option
       .setName("status")
-      .setDescription("Czy wysyłać automatycznie analizy map na DM po wykryciu meczu")
+      .setDescription("Automatic DM alerts for new matches")
       .setRequired(true)
       .addChoices(
-        { name: "on — włącz automatyczne powiadomienia", value: "on" },
-        { name: "off — wyłącz automatyczne powiadomienia", value: "off" }
+        { name: "on — enable automatic DM alerts", value: "on" },
+        { name: "off — disable automatic DM alerts", value: "off" }
       )
   );
 
 export const helpCommand = new SlashCommandBuilder()
   .setName("help")
-  .setDescription("Pokazuje instrukcję korzystania z bota (/link, /mecz, /auto).")
+  .setDescription("Choose your language and view bot instructions (/link, /mecz, /auto, /unlink).")
   .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
   .setContexts(ALL_INTERACTION_CONTEXTS);
 
 export const slashCommands = [
   configCommand.toJSON(),
   linkCommand.toJSON(),
+  unlinkCommand.toJSON(),
   meczCommand.toJSON(),
   autoCommand.toJSON(),
   helpCommand.toJSON(),
@@ -105,7 +112,7 @@ export async function registerSlashCommands(client, { guildId = null } = {}) {
 
   const result = await client.application.commands.set(slashCommands);
   console.log(
-    `[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /mecz, /auto, /help.`
+    `[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /unlink, /mecz, /auto, /help.`
   );
   return result;
 }

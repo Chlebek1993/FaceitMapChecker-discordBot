@@ -247,6 +247,37 @@ export async function updateUserFaceitPlayerId(discordUserId, faceitPlayerId) {
   return null;
 }
 
+export async function removeUserLinkByDiscordId(discordUserId) {
+  if (!discordUserId) {
+    return { removed: false, faceitNick: null };
+  }
+
+  const current = loadState();
+  let removedNick = null;
+  let removedCount = 0;
+
+  for (const [token, entry] of Object.entries(current)) {
+    if (entry?.discordUserId === discordUserId) {
+      if (!removedNick && entry?.faceitNick) {
+        removedNick = entry.faceitNick;
+      }
+      delete current[token];
+      removedCount += 1;
+    }
+  }
+
+  if (removedCount === 0) {
+    return { removed: false, faceitNick: null };
+  }
+
+  await persistState(current);
+  return {
+    removed: true,
+    faceitNick: removedNick,
+    removedCount,
+  };
+}
+
 export function resetUserLinksCacheForTests() {
   state = null;
   loadedMtimeMs = null;

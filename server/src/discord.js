@@ -1,4 +1,7 @@
 import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   Client,
   EmbedBuilder,
   Events,
@@ -22,12 +25,21 @@ import {
   setSavedChannelForGuild,
 } from "./guildConfig.js";
 import {
+  LANGUAGE_OPTIONS,
+  LANGUAGE_PROMPT_TEXT,
+  normalizeLangCode,
+  resolveUserLanguage,
+  t,
+} from "./i18n.js";
+import {
   analyzeMatchForCandidates,
   ensureUserFaceitPlayerId,
 } from "./matchService.js";
+import { setSavedUserLanguage } from "./userLangs.js";
 import {
   getUserLinkByDiscordId,
   normalizeFaceitNickInput,
+  removeUserLinkByDiscordId,
   setUserAutoNotify,
   upsertUserLink,
 } from "./userLinks.js";
@@ -108,12 +120,13 @@ async function handleConfigCommand(interaction) {
 }
 
 async function handleLinkCommand(interaction) {
+  const lang = resolveUserLanguage(interaction.user.id, interaction.locale);
   const rawNick = interaction.options.getString("faceit_nick", true);
   const faceitNick = normalizeFaceitNickInput(rawNick);
 
   if (!faceitNick) {
     await interaction.reply({
-      content: "Podaj poprawny nick FACEIT.",
+      content: t(lang, "notLinked"),
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -143,10 +156,10 @@ async function handleLinkCommand(interaction) {
   let dmDelivered = true;
   try {
     await interaction.user.send({
-      content:
-        `👋 Powiązano konto Discord z nickiem FACEIT **${canonicalNick}**!\n` +
-        `Automatyczne powiadomienia o meczach (`/auto`): **${entry.autoNotify ? "ON" : "OFF"}**.\n` +
-        `Gdy wejdziesz do nowego meczu na FACEIT, wyślę analizę map tutaj na DM. W dowolnej chwili możesz też użyć \`/mecz\`.`,
+      content: t(lang, "linkWelcomeDm", {
+        nick: canonicalNick,
+        auto: entry.autoNotify,
+      }),
     });
   } catch (error) {
     dmDelivered = false;
@@ -156,23 +169,23 @@ async function handleLinkCommand(interaction) {
   }
 
   const statusLine = isNew
-    ? `✅ Powiązano konto z nickiem **${canonicalNick}**!`
-    : `✅ Zaktualizowano powiązanie dla nicku **${canonicalNick}**:`;
+    ? t(lang, "linkSavedNew", { nick: canonicalNick })
+    : t(lang, "linkSavedUpdate", { nick: canonicalNick });
 
   const playerNote = resolvedPlayer?.player_id
-    ? `🎮 Zweryfikowano profil FACEIT (\`${resolvedPlayer.player_id}\`) • auto-powiadomienia: **${entry.autoNotify ? "włączone" : "wyłączone"}** (\`/auto on|off\`).`
-    : "⚠️ Nie znaleziono jeszcze dokładnie takiego nicku w FACEIT API (sprawdź wielkość liter/pisownię lub spróbuj ponownie później).";
+    ? t(lang, "linkVerified", {
+        playerId: resolvedPlayer.player_id,
+        auto: entry.autoNotify,
+      })
+    : t(lang, "linkNotVerified");
 
-  const dmNotice = dmDelivered
-    ? "📩 Wysłano wiadomość powitalną na Twoje DM."
-    : "⚠️ **Uwaga:** Bot nie mógł wysłać do Ciebie wiadomości testowej na DM (brak wspólnego serwera z włączonymi DM lub brak wcześniejszej rozmowy z botem).\n" +
-      "👉 Kliknij profil bota -> **Wiadomość** i wyślij do niego dowolną wiadomość (albo użyj `/link` bezpośrednio w DM z botem), aby odblokować otrzymywanie analiz.";
+  const dmNotice = dmDelivered ? t(lang, "linkDmOk") : t(lang, "linkDmFail");
 
   await interaction.editReply({
     content:
       `${statusLine}\n` +
       `${playerNote}\n\n` +
-      `Po wejściu do nowego meczu otrzymasz analizę map na DM (w dowolnej chwili działa też \`/mecz\`).\n\n` +
+      `${t(lang, "linkReplyFoot")}\n\n` +
       `${dmNotice}`,
   });
 }
@@ -184,13 +197,29 @@ function shouldReplyEphemeral(interaction) {
   );
 }
 
+async function handleUnlinkCommand(interaction) {
+  const lang = resolveUserLanguage(interaction.user.id, interaction.locale);
+  const ephemeral = shouldReplyEphemeral(interaction);
+  const result = await removeUserLinkByDiscordId(interaction.user.id);
+
+  const content = result.removed
+    ? t(lang, "unlinkDone", { nick: result.faceitNick || "FACEIT" })
+    : t(lang, "unlinkNone");
+
+  await interaction.reply({
+    content,
+    ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
+  });
+}
+
 async function handleMeczCommand(interaction) {
+  const lang = resolveUserLanguage(interaction.user.id, interaction.locale);
   const ephemeral = shouldReplyEphemeral(interaction);
   const userLink = getUserLinkByDiscordId(interaction.user.id);
 
   if (!userLink) {
     await interaction.reply({
-      content: "Nie masz jeszcze powiązanego konta FACEIT. Najpierw użyj `/link faceit_nick:TwojNick`.",
+      content: t(lang, "notLinked"),
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -200,7 +229,7 @@ async function handleMeczCommand(interaction) {
 
   if (!config.faceitApiKey) {
     await interaction.editReply({
-      content: "Serwer nie ma skonfigurowanego klucza `FACEIT_API_KEY`.",
+      content: t(lang, "meczNoKey"),
     });
     return;
   }
@@ -208,9 +237,7 @@ async function handleMeczCommand(interaction) {
   const playerId = await ensureUserFaceitPlayerId(userLink, config.faceitApiKey);
   if (!playerId) {
     await interaction.editReply({
-      content:
-        `Nie znaleziono gracza **${userLink.faceitNick}** w FACEIT API. ` +
-        "Sprawdź pisownię i zaktualizuj nick przez `/link faceit_nick:TwojNick`.",
+      content: t(lang, "meczPlayerNotFound", { nick: userLink.faceitNick }),
     });
     return;
   }
@@ -222,7 +249,7 @@ async function handleMeczCommand(interaction) {
 
   if (history.length === 0) {
     await interaction.editReply({
-      content: `Brak ostatnich meczów CS2 dla gracza **${userLink.faceitNick}**.`,
+      content: t(lang, "meczNoMatches", { nick: userLink.faceitNick }),
     });
     return;
   }
@@ -240,12 +267,13 @@ async function handleMeczCommand(interaction) {
     analysis: result.analysis,
     statsMeta: result.statsMeta,
     isUserTeamFirst: result.isUserTeamFirst,
+    lang,
   });
 
   const isLive = isMatchActiveStatus(result.matchDetails.status);
   const headerText = isLive
-    ? `🔴 Aktywny mecz (${result.matchDetails.status}):`
-    : `🕒 Ostatni mecz (${result.matchDetails.status || "zakończony"}):`;
+    ? t(lang, "meczLiveHeader", { status: result.matchDetails.status })
+    : t(lang, "meczLastHeader", { status: result.matchDetails.status });
 
   await interaction.editReply({
     content: headerText,
@@ -254,6 +282,7 @@ async function handleMeczCommand(interaction) {
 }
 
 async function handleAutoCommand(interaction) {
+  const lang = resolveUserLanguage(interaction.user.id, interaction.locale);
   const ephemeral = shouldReplyEphemeral(interaction);
   const statusChoice = interaction.options.getString("status", true);
   const enabled = statusChoice === "on";
@@ -261,7 +290,7 @@ async function handleAutoCommand(interaction) {
   const updated = await setUserAutoNotify(interaction.user.id, enabled);
   if (!updated) {
     await interaction.reply({
-      content: "Nie masz jeszcze powiązanego konta FACEIT. Najpierw użyj `/link faceit_nick:TwojNick`.",
+      content: t(lang, "notLinked"),
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -269,53 +298,74 @@ async function handleAutoCommand(interaction) {
 
   await interaction.reply({
     content: enabled
-      ? `✅ Automatyczne powiadomienia DM o nowych meczach dla **${updated.faceitNick}** zostały **włączone**.`
-      : `🔕 Automatyczne powiadomienia DM dla **${updated.faceitNick}** zostały **wyłączone** (nadal możesz używać \`/mecz\`).`,
+      ? t(lang, "autoOn", { nick: updated.faceitNick })
+      : t(lang, "autoOff", { nick: updated.faceitNick }),
     ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
   });
 }
 
-export function buildOnboardingEmbed() {
+export function buildLanguagePromptPayload() {
+  const rows = [];
+  for (let i = 0; i < LANGUAGE_OPTIONS.length; i += 4) {
+    const slice = LANGUAGE_OPTIONS.slice(i, i + 4);
+    const row = new ActionRowBuilder().addComponents(
+      slice.map((opt) =>
+        new ButtonBuilder()
+          .setCustomId(`lang:${opt.code}`)
+          .setEmoji(opt.emoji)
+          .setStyle(ButtonStyle.Secondary)
+      )
+    );
+    rows.push(row);
+  }
+
+  return {
+    content: LANGUAGE_PROMPT_TEXT,
+    components: rows,
+  };
+}
+
+export function buildOnboardingEmbed(langCode = "en") {
+  const lang = normalizeLangCode(langCode) || "en";
+
   return new EmbedBuilder()
     .setColor(0xff5500)
-    .setTitle("FACEIT Map Analyzer — Instrukcja bota")
-    .setDescription(
-      "Bot automatycznie analizuje statystyki map CS2 z ostatnich 30 meczów wszystkich 10 graczy i podpowiada picki oraz bany."
-    )
+    .setTitle(t(lang, "guideTitle"))
+    .setDescription(t(lang, "guideDesc"))
     .addFields(
       {
-        name: "1. Powiązanie konta (/link)",
-        value:
-          "Wpisz `/link faceit_nick:TwojNick` (bot działa jako aplikacja User-Install wszędzie na Discordzie lub w prywatnej rozmowie z botem).\n" +
-          "Jeśli nie dzielisz z botem żadnego serwera i nie dostajesz DM, napisz do niego dowolną wiadomość prywatną, aby otworzyć czat.",
+        name: t(lang, "guideField1Name"),
+        value: t(lang, "guideField1Val"),
         inline: false,
       },
       {
-        name: "2. Automatyczne powiadomienia (/auto)",
-        value:
-          "Po powiązaniu konta bot sam wykrywa Twoje nowe mecze na FACEIT i wysyła gotową analizę map prosto na DM.\n" +
-          "Możesz w każdej chwili przełączyć powiadomienia komendą `/auto status:on` lub `/auto status:off`.",
+        name: t(lang, "guideField2Name"),
+        value: t(lang, "guideField2Val"),
         inline: false,
       },
       {
-        name: "3. Ręczna analiza w dowolnym momencie (/mecz)",
-        value:
-          "Wpisz `/mecz`, aby natychmiast sprawdzić swój aktualny (lub ostatni) mecz CS2 na FACEIT wraz z wyliczeniem przewagi dla Twojej drużyny.",
+        name: t(lang, "guideField3Name"),
+        value: t(lang, "guideField3Val"),
+        inline: false,
+      },
+      {
+        name: t(lang, "guideField4Name"),
+        value: t(lang, "guideField4Val"),
         inline: false,
       }
     )
-    .setFooter({ text: "FACEIT Map Analyzer • /link • /mecz • /auto • /help" })
+    .setFooter({ text: t(lang, "guideFooter") })
     .setTimestamp();
 }
 
 async function handleHelpCommand(interaction) {
-  const embed = buildOnboardingEmbed();
+  const prompt = buildLanguagePromptPayload();
   const shouldBeEphemeral = shouldReplyEphemeral(interaction);
 
   await interaction.reply(
     shouldBeEphemeral
-      ? { embeds: [embed], flags: MessageFlags.Ephemeral }
-      : { embeds: [embed] }
+      ? { ...prompt, flags: MessageFlags.Ephemeral }
+      : prompt
   );
 }
 
@@ -325,14 +375,39 @@ client.on(Events.MessageCreate, async (message) => {
   }
 
   try {
-    const embed = buildOnboardingEmbed();
-    await message.channel.send({ embeds: [embed] });
+    await message.channel.send(buildLanguagePromptPayload());
   } catch (error) {
-    console.warn("[Discord] Nie udało się wysłać instrukcji DM:", error.message);
+    console.warn("[Discord] Nie udało się wysłać wyboru języka DM:", error.message);
   }
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isButton()) {
+    if (!interaction.customId.startsWith("lang:")) {
+      return;
+    }
+
+    const langCode = normalizeLangCode(interaction.customId.slice(5));
+    if (!langCode) {
+      return;
+    }
+
+    try {
+      await setSavedUserLanguage(interaction.user.id, langCode);
+      const embed = buildOnboardingEmbed(langCode);
+      const shouldBeEphemeral = shouldReplyEphemeral(interaction);
+
+      await interaction.reply(
+        shouldBeEphemeral
+          ? { embeds: [embed], flags: MessageFlags.Ephemeral }
+          : { embeds: [embed] }
+      );
+    } catch (error) {
+      console.error("[Discord] Błąd podczas wyboru języka:", error);
+    }
+    return;
+  }
+
   if (!interaction.isChatInputCommand()) {
     return;
   }
@@ -340,6 +415,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   const handlers = {
     config: handleConfigCommand,
     link: handleLinkCommand,
+    unlink: handleUnlinkCommand,
     mecz: handleMeczCommand,
     auto: handleAutoCommand,
     help: handleHelpCommand,
@@ -403,9 +479,9 @@ function formatTeamLineStat(teamLabel, stats) {
   return `${teamLabel}: **${stats.winRate.toFixed(1)}%** (${stats.games}g${kdPart})`;
 }
 
-function formatCategoryMaps(maps, team1Label, team2Label) {
+function formatCategoryMaps(maps, team1Label, team2Label, lang = "en") {
   if (!maps || maps.length === 0) {
-    return "_Brak map w tej kategorii_";
+    return t(lang, "embedNoMaps");
   }
 
   const lines = [];
@@ -430,9 +506,9 @@ function formatCategoryMaps(maps, team1Label, team2Label) {
   return lines.join("\n");
 }
 
-function formatRosterCompact(players) {
+function formatRosterCompact(players, lang = "en") {
   if (!players || players.length === 0) {
-    return "Brak graczy";
+    return t(lang, "embedNoPlayers");
   }
   return truncate(players.map((p) => p.nickname).join(", "), 1024);
 }
@@ -476,60 +552,61 @@ export function buildMatchEmbed({
   matchDetails,
   analysis,
   statsMeta,
+  lang = "en",
 }) {
   const { matchId, matchUrl, game, region, competitionName, faction1, faction2 } = matchDetails;
   const team1Label = truncate(faction1.name, 18);
   const team2Label = truncate(faction2.name, 18);
-  const team1RoleSuffix = isUserTeamFirst ? " (Twoja drużyna)" : "";
+  const team1RoleSuffix = isUserTeamFirst ? t(lang, "embedYourTeam") : "";
 
   const metaParts = [
     `Match ID: \`${matchId}\``,
-    game ? `Gra: **${String(game).toUpperCase()}**` : null,
-    region ? `Region: **${region}**` : null,
+    game ? `${t(lang, "embedGame")}: **${String(game).toUpperCase()}**` : null,
+    region ? `${t(lang, "embedRegion")}: **${region}**` : null,
     statsMeta
-      ? `Próba: **${statsMeta.succeeded}/${statsMeta.total}** graczy (ost. 30 meczów)`
+      ? t(lang, "embedSample", { ok: statsMeta.succeeded, total: statsMeta.total })
       : null,
   ].filter(Boolean);
 
   const description =
     `${metaParts.join(" • ")}\n` +
-    `Perspektywa przewagi: **${faction1.name}**${team1RoleSuffix} vs **${faction2.name}**`;
+    `${t(lang, "embedPerspective")}: **${faction1.name}**${team1RoleSuffix} vs **${faction2.name}**`;
 
   const embed = new EmbedBuilder()
     .setColor(0xff5500)
-    .setTitle(`Analiza Map: ${faction1.name} vs ${faction2.name}`)
+    .setTitle(t(lang, "embedTitle", { team1: faction1.name, team2: faction2.name }))
     .setDescription(description)
     .addFields(
       {
-        name: "🟢 TOP PICKI",
-        value: formatCategoryMaps(analysis.topPicks, team1Label, team2Label),
+        name: t(lang, "embedTopPicks"),
+        value: formatCategoryMaps(analysis.topPicks, team1Label, team2Label, lang),
         inline: false,
       },
       {
-        name: "🟡 NEUTRALNE",
-        value: formatCategoryMaps(analysis.neutral, team1Label, team2Label),
+        name: t(lang, "embedNeutral"),
+        value: formatCategoryMaps(analysis.neutral, team1Label, team2Label, lang),
         inline: false,
       },
       {
-        name: "🔴 DO ZBANOWANIA",
-        value: formatCategoryMaps(analysis.bans, team1Label, team2Label),
+        name: t(lang, "embedBan"),
+        value: formatCategoryMaps(analysis.bans, team1Label, team2Label, lang),
         inline: false,
       },
       {
-        name: `Skład: ${team1Label}${team1RoleSuffix}`,
-        value: formatRosterCompact(faction1.players),
+        name: `${t(lang, "embedRoster", { team: team1Label })}${team1RoleSuffix}`,
+        value: formatRosterCompact(faction1.players, lang),
         inline: true,
       },
       {
-        name: `Skład: ${team2Label}`,
-        value: formatRosterCompact(faction2.players),
+        name: t(lang, "embedRoster", { team: team2Label }),
+        value: formatRosterCompact(faction2.players, lang),
         inline: true,
       }
     )
     .setFooter({
       text: competitionName
-        ? `FACEIT Map Analyzer • ${competitionName}`
-        : "FACEIT Map Analyzer • Cache TTL 15 min",
+        ? `${competitionName} • ${t(lang, "embedFooterOptOut")}`
+        : t(lang, "embedFooterOptOut"),
     })
     .setTimestamp();
 
@@ -552,6 +629,7 @@ export async function sendMatchEmbed({
   matchDetails,
   analysis,
   statsMeta,
+  lang = null,
 }) {
   if (!isDiscordReady()) {
     const error = new Error("Bot Discord nie jest jeszcze połączony lub brakuje DISCORD_TOKEN.");
@@ -559,12 +637,17 @@ export async function sendMatchEmbed({
     throw error;
   }
 
+  const effectiveLang =
+    normalizeLangCode(lang) ||
+    (targetUserId ? resolveUserLanguage(targetUserId) : "en");
+
   const { matchId } = matchDetails;
   const embed = buildMatchEmbed({
     isUserTeamFirst,
     matchDetails,
     analysis,
     statsMeta,
+    lang: effectiveLang,
   });
 
   if (targetUserId) {
