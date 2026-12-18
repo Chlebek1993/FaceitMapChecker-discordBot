@@ -1,46 +1,22 @@
 import cors from "cors";
 import express from "express";
-import { analyzeMatchMaps } from "./analyzer.js";
 import { config, getMissingConfigVars } from "./config.js";
 import { initDiscordBot, isDiscordReady, sendMatchEmbed } from "./discord.js";
+import { FaceitApiError } from "./faceit.js";
 import {
-  FaceitApiError,
-  fetchMatchTeamsAndPlayers,
-  fetchPlayersStatsBatch,
-} from "./faceit.js";
-import { getUserLinkByToken, orientMatchDetailsForPlayer } from "./userLinks.js";
+  analyzeMatchForCandidates,
+  buildMatchDedupKey,
+  getRecentChannelDelivery,
+  getUserMatchDelivery,
+  recordUserMatchDelivered,
+  runCoalescedAnalysis,
+  saveRecentChannelDelivery,
+} from "./matchService.js";
+import { getUserLinkByToken } from "./userLinks.js";
+import { startMatchWatcher } from "./watcher.js";
 
 const MATCH_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const HOST = "0.0.0.0";
-const SERVER_DEDUP_WINDOW_MS = 25 * 1000;
-
-const inFlightAnalyses = new Map();
-const recentDeliveries = new Map();
-
-function getRecentDelivery(dedupKey) {
-  const entry = recentDeliveries.get(dedupKey);
-  if (!entry) {
-    return null;
-  }
-  if (Date.now() - entry.createdAt > SERVER_DEDUP_WINDOW_MS) {
-    recentDeliveries.delete(dedupKey);
-    return null;
-  }
-  return entry.payload;
-}
-
-function saveRecentDelivery(dedupKey, payload) {
-  const now = Date.now();
-  recentDeliveries.set(dedupKey, { createdAt: now, payload });
-
-  if (recentDeliveries.size > 200) {
-    for (const [key, item] of recentDeliveries.entries()) {
-      if (now - item.createdAt > SERVER_DEDUP_WINDOW_MS) {
-        recentDeliveries.delete(key);
-      }
-    }
-  }
-}
 
 const app = express();
 
@@ -74,6 +50,7 @@ app.post("/analyze-match", async (req, res) => {
   const rawDetectedNick = req.body?.detectedFaceitNick;
   const detectedFaceitNick =
     typeof rawDetectedNick === "string" ? rawDetectedNick.trim() : "";
+  const force = Boolean(req.body?.force);
 
   let userLink = null;
   if (hasToken) {
@@ -90,12 +67,12 @@ app.post("/analyze-match", async (req, res) => {
   }
 
   const targetUserId = userLink?.discordUserId || null;
-  const dedupKey = `${matchId}::${targetUserId || "channel"}`;
+  const dedupKey = buildMatchDedupKey(matchId, targetUserId);
 
   console.log(
     `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
     `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
-    `detectedNick=${detectedFaceitNick || "-"}`
+    `detectedNick=${detectedFaceitNick || "-"} force=${force}`
   );
 
   const missingEnv = getMissingConfigVars().filter(
@@ -108,107 +85,97 @@ app.post("/analyze-match", async (req, res) => {
     });
   }
 
-  const recentPayload = getRecentDelivery(dedupKey);
-  if (recentPayload) {
-    console.log(
-      `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
-      `discordUserId=${targetUserId || "-"} deliveryMode=${recentPayload.deliveryMode} ` +
-      `dmResult=deduplicated(window=25s)`
-    );
-    return res.json({
-      ...recentPayload,
-      deduplicated: true,
-    });
+  if (targetUserId && !force) {
+    const alreadyDelivered = getUserMatchDelivery(matchId, targetUserId);
+    if (alreadyDelivered) {
+      console.log(
+        `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
+        `discordUserId=${targetUserId} deliveryMode=dm dmResult=deduplicated(user-match)`
+      );
+      return res.json({
+        ...alreadyDelivered,
+        deduplicated: true,
+      });
+    }
+  } else if (!targetUserId) {
+    const recentPayload = getRecentChannelDelivery(matchId);
+    if (recentPayload) {
+      console.log(
+        `[POST /analyze-match] matchId=${matchId} hasToken=false ` +
+        `discordUserId=- deliveryMode=channel dmResult=deduplicated(window=25s)`
+      );
+      return res.json({
+        ...recentPayload,
+        deduplicated: true,
+      });
+    }
   }
 
   try {
-    let pendingPromise = inFlightAnalyses.get(dedupKey);
-    const joinedInFlight = Boolean(pendingPromise);
+    const { joinedInFlight, promise } = runCoalescedAnalysis(dedupKey, async () => {
+      const {
+        matchDetails,
+        isUserTeamFirst,
+        matchedBy,
+        matchedFaction,
+        matchedCandidate,
+        swapped,
+        checkedCandidates,
+        analysis,
+        statsMeta,
+      } = await analyzeMatchForCandidates(
+        matchId,
+        [userLink?.faceitNick, userLink?.faceitPlayerId, detectedFaceitNick],
+        config.faceitApiKey
+      );
 
-    if (!pendingPromise) {
-      pendingPromise = (async () => {
-        const startedAt = Date.now();
-        const rawMatchDetails = await fetchMatchTeamsAndPlayers(matchId, config.faceitApiKey);
-        const {
-          matchDetails,
-          isUserTeamFirst,
-          matchedBy,
-          matchedFaction,
-          matchedCandidate,
-          swapped,
-          checkedCandidates,
-        } = orientMatchDetailsForPlayer(rawMatchDetails, [
-          userLink?.faceitNick,
-          detectedFaceitNick,
-        ]);
-
-        const statsBatch = await fetchPlayersStatsBatch(
-          matchDetails.players,
-          config.faceitApiKey,
-          { limit: 30 }
-        );
-
-        const analysis = analyzeMatchMaps({
-          faction1: matchDetails.faction1,
-          faction2: matchDetails.faction2,
-          playerStatsById: statsBatch.byPlayerId,
-        });
-
-        const statsMeta = {
-          total: statsBatch.total,
-          succeeded: statsBatch.succeeded,
-          failed: statsBatch.failed,
-          cacheHits: statsBatch.cacheHits,
-          durationMs: Date.now() - startedAt,
-        };
-
-        const discordMessageId = await sendMatchEmbed({
-          channelId: config.discordChannelId,
-          targetUserId,
-          isUserTeamFirst,
-          matchDetails,
-          analysis,
-          statsMeta,
-        });
-
-        const deliveryMode = targetUserId ? "dm" : "channel";
-        console.log(
-          `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
-          `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
-          `deliveryMode=${deliveryMode} dmResult=${targetUserId ? "sent" : "skipped(no-token)"} ` +
-          `checkedCandidates=${JSON.stringify(checkedCandidates)} ` +
-          `matchedFaction=${matchedFaction} swapped=${swapped} ` +
-          `matchedBy=${matchedBy || "-"} matchedCandidate=${matchedCandidate || "-"} ` +
-          `isUserTeamFirst=${isUserTeamFirst} teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
-        );
-
-        const responsePayload = {
-          ok: true,
-          matchId: matchDetails.matchId,
-          deliveryMode,
-          isUserTeamFirst,
-          matchedFaction,
-          swapped,
-          teams: {
-            faction1: matchDetails.faction1,
-            faction2: matchDetails.faction2,
-          },
-          playersCount: matchDetails.players.length,
-          statsMeta,
-          analysis,
-          discordMessageId,
-        };
-
-        saveRecentDelivery(dedupKey, responsePayload);
-        return responsePayload;
-      })().finally(() => {
-        inFlightAnalyses.delete(dedupKey);
+      const discordMessageId = await sendMatchEmbed({
+        channelId: config.discordChannelId,
+        targetUserId,
+        isUserTeamFirst,
+        matchDetails,
+        analysis,
+        statsMeta,
       });
 
-      inFlightAnalyses.set(dedupKey, pendingPromise);
-    }
+      const deliveryMode = targetUserId ? "dm" : "channel";
+      console.log(
+        `[POST /analyze-match] matchId=${matchId} hasToken=${hasToken} ` +
+        `userLinkFound=${Boolean(userLink)} discordUserId=${targetUserId || "-"} ` +
+        `deliveryMode=${deliveryMode} dmResult=${targetUserId ? "sent" : "skipped(no-token)"} ` +
+        `checkedCandidates=${JSON.stringify(checkedCandidates)} ` +
+        `matchedFaction=${matchedFaction} swapped=${swapped} ` +
+        `matchedBy=${matchedBy || "-"} matchedCandidate=${matchedCandidate || "-"} ` +
+        `isUserTeamFirst=${isUserTeamFirst} teams=${matchDetails.faction1.name} vs ${matchDetails.faction2.name}`
+      );
 
-    const resultPayload = await pendingPromise;
+      const responsePayload = {
+        ok: true,
+        matchId: matchDetails.matchId,
+        deliveryMode,
+        isUserTeamFirst,
+        matchedFaction,
+        swapped,
+        teams: {
+          faction1: matchDetails.faction1,
+          faction2: matchDetails.faction2,
+        },
+        playersCount: matchDetails.players.length,
+        statsMeta,
+        analysis,
+        discordMessageId,
+      };
+
+      if (targetUserId) {
+        recordUserMatchDelivered(matchId, targetUserId, responsePayload);
+      } else {
+        saveRecentChannelDelivery(matchId, responsePayload);
+      }
+
+      return responsePayload;
+    });
+
+    const resultPayload = await promise;
     return res.json(
       joinedInFlight ? { ...resultPayload, deduplicated: true } : resultPayload
     );
@@ -245,6 +212,8 @@ async function start() {
       // Error already logged in initDiscordBot; HTTP server remains up to report clear 503s.
     });
   }
+
+  startMatchWatcher();
 
   app.listen(config.port, HOST, () => {
     console.log(`[Server] Nasłuchuje na http://${HOST}:${config.port}`);

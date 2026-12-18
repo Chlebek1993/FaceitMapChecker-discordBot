@@ -400,7 +400,7 @@ async function saveCachedMatchAnalysis(matchId, analysis) {
 
 async function postAnalyzeMatch(
   matchId,
-  { detectedFaceitNick = null, userToken: explicitToken = "" } = {}
+  { detectedFaceitNick = null, userToken: explicitToken = "", force = false } = {}
 ) {
   try {
     const storedToken = await getStoredUserToken();
@@ -412,6 +412,9 @@ async function postAnalyzeMatch(
     }
     if (typeof detectedFaceitNick === "string" && detectedFaceitNick.trim()) {
       payload.detectedFaceitNick = detectedFaceitNick.trim();
+    }
+    if (force) {
+      payload.force = true;
     }
 
     const response = await fetch(ANALYZE_ENDPOINT, {
@@ -474,6 +477,7 @@ async function handleAnalyzeMatch(
   const requestPromise = postAnalyzeMatch(matchId, {
     detectedFaceitNick,
     userToken: effectiveToken,
+    force,
   }).finally(() => {
     inFlightRequests.delete(dedupKey);
   });

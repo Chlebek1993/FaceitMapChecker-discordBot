@@ -70,6 +70,22 @@ async function persistState(snapshotObj) {
   await writeQueue;
 }
 
+function formatUserLinkRecord(token, entry) {
+  if (!entry || typeof entry !== "object") {
+    return null;
+  }
+
+  return {
+    token,
+    ...entry,
+    faceitPlayerId:
+      typeof entry.faceitPlayerId === "string" && entry.faceitPlayerId.trim()
+        ? entry.faceitPlayerId.trim()
+        : null,
+    autoNotify: entry.autoNotify !== false,
+  };
+}
+
 export function getUserLinkByToken(rawToken) {
   if (typeof rawToken !== "string") {
     return null;
@@ -98,16 +114,46 @@ export function getUserLinkByToken(rawToken) {
     return null;
   }
 
-  return {
-    token: matchedKey,
-    ...current[matchedKey],
-  };
+  return formatUserLinkRecord(matchedKey, current[matchedKey]);
+}
+
+export function getUserLinkByDiscordId(discordUserId) {
+  if (!discordUserId) {
+    return null;
+  }
+
+  const current = loadState();
+  for (const [token, entry] of Object.entries(current)) {
+    if (entry?.discordUserId === discordUserId) {
+      return formatUserLinkRecord(token, entry);
+    }
+  }
+  return null;
+}
+
+export function getAutoNotifyUsers() {
+  const current = loadState();
+  const byDiscordUserId = new Map();
+
+  for (const [token, entry] of Object.entries(current)) {
+    if (!entry?.discordUserId || entry.autoNotify === false) {
+      continue;
+    }
+    const existing = byDiscordUserId.get(entry.discordUserId);
+    if (!existing || String(entry.updatedAt || "") > String(existing.updatedAt || "")) {
+      byDiscordUserId.set(entry.discordUserId, formatUserLinkRecord(token, entry));
+    }
+  }
+
+  return [...byDiscordUserId.values()];
 }
 
 export async function upsertUserLink({
   discordUserId,
   discordUsername,
   faceitNick,
+  faceitPlayerId = null,
+  autoNotify = undefined,
 }) {
   const current = loadState();
 
@@ -121,11 +167,32 @@ export async function upsertUserLink({
 
   const isNew = existingToken === null;
   const token = existingToken || generateUniqueToken(current);
+  const existingEntry = existingToken ? current[existingToken] : null;
+
+  const sameNick =
+    existingEntry?.faceitNick &&
+    existingEntry.faceitNick.trim().toLowerCase() === faceitNick.trim().toLowerCase();
+
+  const resolvedPlayerId =
+    typeof faceitPlayerId === "string" && faceitPlayerId.trim()
+      ? faceitPlayerId.trim()
+      : sameNick && existingEntry?.faceitPlayerId
+        ? existingEntry.faceitPlayerId
+        : null;
+
+  const resolvedAutoNotify =
+    typeof autoNotify === "boolean"
+      ? autoNotify
+      : typeof existingEntry?.autoNotify === "boolean"
+        ? existingEntry.autoNotify
+        : true;
 
   current[token] = {
     discordUserId,
     discordUsername,
     faceitNick,
+    faceitPlayerId: resolvedPlayerId,
+    autoNotify: resolvedAutoNotify,
     updatedAt: new Date().toISOString(),
   };
 
@@ -134,8 +201,50 @@ export async function upsertUserLink({
   return {
     token,
     isNew,
-    entry: current[token],
+    entry: formatUserLinkRecord(token, current[token]),
   };
+}
+
+export async function setUserAutoNotify(discordUserId, enabled) {
+  const current = loadState();
+
+  for (const [token, entry] of Object.entries(current)) {
+    if (entry?.discordUserId === discordUserId) {
+      current[token] = {
+        ...entry,
+        autoNotify: Boolean(enabled),
+        updatedAt: new Date().toISOString(),
+      };
+      await persistState(current);
+      return formatUserLinkRecord(token, current[token]);
+    }
+  }
+
+  return null;
+}
+
+export async function updateUserFaceitPlayerId(discordUserId, faceitPlayerId) {
+  if (!discordUserId || !faceitPlayerId) {
+    return null;
+  }
+
+  const current = loadState();
+  for (const [token, entry] of Object.entries(current)) {
+    if (entry?.discordUserId === discordUserId) {
+      if (entry.faceitPlayerId === faceitPlayerId) {
+        return formatUserLinkRecord(token, entry);
+      }
+      current[token] = {
+        ...entry,
+        faceitPlayerId,
+        updatedAt: new Date().toISOString(),
+      };
+      await persistState(current);
+      return formatUserLinkRecord(token, current[token]);
+    }
+  }
+
+  return null;
 }
 
 export function resetUserLinksCacheForTests() {

@@ -6,6 +6,17 @@ import {
   SlashCommandBuilder,
 } from "discord.js";
 
+const USER_AND_GUILD_INTEGRATIONS = [
+  ApplicationIntegrationType.GuildInstall,
+  ApplicationIntegrationType.UserInstall,
+];
+
+const ALL_INTERACTION_CONTEXTS = [
+  InteractionContextType.Guild,
+  InteractionContextType.BotDM,
+  InteractionContextType.PrivateChannel,
+];
+
 export const configCommand = new SlashCommandBuilder()
   .setName("config")
   .setDescription("Ustawia kanał tekstowy do wysyłania analiz meczów FACEIT.")
@@ -22,16 +33,9 @@ export const configCommand = new SlashCommandBuilder()
 
 export const linkCommand = new SlashCommandBuilder()
   .setName("link")
-  .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i generuje token do wtyczki.")
-  .setIntegrationTypes([
-    ApplicationIntegrationType.GuildInstall,
-    ApplicationIntegrationType.UserInstall,
-  ])
-  .setContexts([
-    InteractionContextType.Guild,
-    InteractionContextType.BotDM,
-    InteractionContextType.PrivateChannel,
-  ])
+  .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i włącza auto-analizę.")
+  .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
+  .setContexts(ALL_INTERACTION_CONTEXTS)
   .addStringOption((option) =>
     option
       .setName("faceit_nick")
@@ -41,22 +45,39 @@ export const linkCommand = new SlashCommandBuilder()
       .setRequired(true)
   );
 
+export const meczCommand = new SlashCommandBuilder()
+  .setName("mecz")
+  .setDescription("Analizuje Twój aktywny (lub ostatni) mecz CS2 na FACEIT.")
+  .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
+  .setContexts(ALL_INTERACTION_CONTEXTS);
+
+export const autoCommand = new SlashCommandBuilder()
+  .setName("auto")
+  .setDescription("Włącza lub wyłącza automatyczne powiadomienia DM o nowych meczach.")
+  .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
+  .setContexts(ALL_INTERACTION_CONTEXTS)
+  .addStringOption((option) =>
+    option
+      .setName("status")
+      .setDescription("Czy wysyłać automatycznie analizy map na DM po wykryciu meczu")
+      .setRequired(true)
+      .addChoices(
+        { name: "on — włącz automatyczne powiadomienia", value: "on" },
+        { name: "off — wyłącz automatyczne powiadomienia", value: "off" }
+      )
+  );
+
 export const helpCommand = new SlashCommandBuilder()
   .setName("help")
-  .setDescription("Pokazuje instrukcję pobrania, instalacji wtyczki i parowania konta.")
-  .setIntegrationTypes([
-    ApplicationIntegrationType.GuildInstall,
-    ApplicationIntegrationType.UserInstall,
-  ])
-  .setContexts([
-    InteractionContextType.Guild,
-    InteractionContextType.BotDM,
-    InteractionContextType.PrivateChannel,
-  ]);
+  .setDescription("Pokazuje instrukcję działania bez wtyczki oraz opcjonalnej wtyczki.")
+  .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
+  .setContexts(ALL_INTERACTION_CONTEXTS);
 
 export const slashCommands = [
   configCommand.toJSON(),
   linkCommand.toJSON(),
+  meczCommand.toJSON(),
+  autoCommand.toJSON(),
   helpCommand.toJSON(),
 ];
 
@@ -84,7 +105,7 @@ export async function registerSlashCommands(client, { guildId = null } = {}) {
 
   const result = await client.application.commands.set(slashCommands);
   console.log(
-    `[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /help (w tym User-Install).`
+    `[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /mecz, /auto, /help.`
   );
   return result;
 }

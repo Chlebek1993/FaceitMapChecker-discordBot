@@ -183,3 +183,124 @@ export async function fetchPlayersStatsBatch(players, apiKey, { limit = DEFAULT_
     cacheHits,
   };
 }
+
+export const ACTIVE_MATCH_STATUSES = new Set([
+  "VOTING",
+  "CONFIGURING",
+  "READY",
+  "ONGOING",
+  "CAPTAIN_PICK",
+  "CHECK_IN",
+]);
+
+export function isMatchActiveStatus(status) {
+  if (typeof status !== "string") {
+    return false;
+  }
+  return ACTIVE_MATCH_STATUSES.has(status.trim().toUpperCase());
+}
+
+export function isMatchPotentiallyActiveHistoryItem(item) {
+  if (!item || typeof item !== "object") {
+    return false;
+  }
+  const normalizedStatus =
+    typeof item.status === "string" ? item.status.trim().toUpperCase() : "";
+  if (isMatchActiveStatus(normalizedStatus)) {
+    return true;
+  }
+  const terminalStatuses = new Set(["FINISHED", "CANCELLED", "ABORTED", "WALKOVER"]);
+  return !item.finished_at && !terminalStatuses.has(normalizedStatus);
+}
+
+/**
+ * Looks up a FACEIT player by nickname (`GET /data/v4/players?nickname=...`).
+ * Returns `{ player_id, nickname }` or `null` when not found (404).
+ */
+export async function fetchPlayerByNickname(nickname, apiKey) {
+  const cleanNick = typeof nickname === "string" ? nickname.trim() : "";
+  if (!cleanNick || !apiKey) {
+    return null;
+  }
+
+  const url = `${FACEIT_API_BASE}/players?nickname=${encodeURIComponent(cleanNick)}`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new FaceitApiError("Nieprawidłowy lub brakujący klucz FACEIT_API_KEY.", 502);
+    }
+    if (response.status === 429) {
+      throw new FaceitApiError("Przekroczono limit zapytań FACEIT API (429).", 429);
+    }
+    throw new FaceitApiError(
+      `Błąd wyszukiwania gracza "${cleanNick}" w FACEIT API (${response.status}).`,
+      502
+    );
+  }
+
+  const data = await response.json();
+  if (!data?.player_id) {
+    return null;
+  }
+
+  return {
+    player_id: data.player_id,
+    nickname: data.nickname || cleanNick,
+  };
+}
+
+/**
+ * Fetches recent matches for a FACEIT player (`GET /data/v4/players/{player_id}/history`).
+ */
+export async function fetchPlayerMatchHistory(
+  playerId,
+  apiKey,
+  { game = "cs2", limit = 5 } = {}
+) {
+  if (!playerId || !apiKey) {
+    return [];
+  }
+
+  const url =
+    `${FACEIT_API_BASE}/players/${encodeURIComponent(playerId)}/history` +
+    `?game=${encodeURIComponent(game)}&offset=0&limit=${limit}`;
+
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    },
+  });
+
+  if (response.status === 404) {
+    return [];
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new FaceitApiError("Nieprawidłowy lub brakujący klucz FACEIT_API_KEY.", 502);
+    }
+    if (response.status === 429) {
+      throw new FaceitApiError("Przekroczono limit zapytań FACEIT API (429).", 429);
+    }
+    throw new FaceitApiError(
+      `Błąd pobierania historii meczów gracza ${playerId} (${response.status}).`,
+      502
+    );
+  }
+
+  const data = await response.json();
+  return Array.isArray(data?.items) ? data.items : [];
+}

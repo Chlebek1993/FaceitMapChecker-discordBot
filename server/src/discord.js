@@ -11,11 +11,26 @@ import {
 import { registerSlashCommands } from "./commands.js";
 import { config } from "./config.js";
 import {
+  fetchPlayerByNickname,
+  fetchPlayerMatchHistory,
+  isMatchActiveStatus,
+  isMatchPotentiallyActiveHistoryItem,
+} from "./faceit.js";
+import {
   getDefaultSavedChannel,
   getSavedChannelForGuild,
   setSavedChannelForGuild,
 } from "./guildConfig.js";
-import { normalizeFaceitNickInput, upsertUserLink } from "./userLinks.js";
+import {
+  analyzeMatchForCandidates,
+  ensureUserFaceitPlayerId,
+} from "./matchService.js";
+import {
+  getUserLinkByDiscordId,
+  normalizeFaceitNickInput,
+  setUserAutoNotify,
+  upsertUserLink,
+} from "./userLinks.js";
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
@@ -106,19 +121,32 @@ async function handleLinkCommand(interaction) {
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  const { token, isNew } = await upsertUserLink({
+  let resolvedPlayer = null;
+  if (config.faceitApiKey) {
+    try {
+      resolvedPlayer = await fetchPlayerByNickname(faceitNick, config.faceitApiKey);
+    } catch (error) {
+      console.warn(
+        `[Discord][Link] Nie udało się pobrać player_id dla "${faceitNick}": ${error.message}`
+      );
+    }
+  }
+
+  const canonicalNick = resolvedPlayer?.nickname || faceitNick;
+  const { token, isNew, entry } = await upsertUserLink({
     discordUserId: interaction.user.id,
     discordUsername: interaction.user.username,
-    faceitNick,
+    faceitNick: canonicalNick,
+    faceitPlayerId: resolvedPlayer?.player_id || null,
   });
 
   let dmDelivered = true;
   try {
     await interaction.user.send({
       content:
-        `👋 Powiązano konto Discord z nickiem FACEIT **${faceitNick}**!\n` +
-        `Tutaj będziesz otrzymywać prywatne analizy map po wejściu do lobby.\n` +
-        `Twój token parowania: \`${token}\``,
+        `👋 Powiązano konto Discord z nickiem FACEIT **${canonicalNick}**!\n` +
+        `Automatyczne powiadomienia o meczach (`/auto`): **${entry.autoNotify ? "ON" : "OFF"}**.\n` +
+        `Możesz korzystać z bota bez wtyczki (watcher w tle + komenda \`/mecz\`), albo opcjonalnie wkleić token do wtyczki: \`${token}\``,
     });
   } catch (error) {
     dmDelivered = false;
@@ -128,20 +156,123 @@ async function handleLinkCommand(interaction) {
   }
 
   const statusLine = isNew
-    ? `✅ Wygenerowano nowy token dla nicku **${faceitNick}**:`
-    : `✅ Zaktualizowano powiązanie dla nicku **${faceitNick}** (zachowano Twój token):`;
+    ? `✅ Powiązano konto z nickiem **${canonicalNick}**!`
+    : `✅ Zaktualizowano powiązanie dla nicku **${canonicalNick}** (zachowano token):`;
+
+  const playerNote = resolvedPlayer?.player_id
+    ? `🎮 Zweryfikowano profil FACEIT (\`${resolvedPlayer.player_id}\`) • auto-powiadomienia: **${entry.autoNotify ? "włączone" : "wyłączone"}** (\`/auto on|off\`).`
+    : "⚠️ Nie znaleziono jeszcze dokładnie takiego nicku w FACEIT API (sprawdź wielkość liter/pisownię lub spróbuj ponownie później).";
 
   const dmNotice = dmDelivered
-    ? "📩 Wysłano testową wiadomość powitalną na Twoje DM."
+    ? "📩 Wysłano wiadomość powitalną na Twoje DM."
     : "⚠️ **Uwaga:** Bot nie mógł wysłać do Ciebie wiadomości testowej na DM (brak wspólnego serwera z włączonymi DM lub brak wcześniejszej rozmowy z botem).\n" +
       "👉 Kliknij profil bota -> **Wiadomość** i wyślij do niego dowolną wiadomość (albo użyj `/link` bezpośrednio w DM z botem), aby odblokować otrzymywanie analiz.";
 
   await interaction.editReply({
     content:
       `${statusLine}\n` +
-      `Token: \`${token}\`\n\n` +
-      `Wklej ten token w ustawieniach wtyczki przeglądarkowej, aby otrzymywać analizy map na prywatną wiadomość.\n` +
+      `${playerNote}\n\n` +
+      `**Bez wtyczki:** po wejściu do nowego meczu otrzymasz analizę map na DM (w dowolnej chwili działa też \`/mecz\`).\n` +
+      `**Z wtyczką (opcjonalnie):** token parowania \`${token}\`\n\n` +
       `${dmNotice}`,
+  });
+}
+
+function shouldReplyEphemeral(interaction) {
+  return (
+    interaction.inGuild() ||
+    interaction.context === InteractionContextType.PrivateChannel
+  );
+}
+
+async function handleMeczCommand(interaction) {
+  const ephemeral = shouldReplyEphemeral(interaction);
+  const userLink = getUserLinkByDiscordId(interaction.user.id);
+
+  if (!userLink) {
+    await interaction.reply({
+      content: "Nie masz jeszcze powiązanego konta FACEIT. Najpierw użyj `/link faceit_nick:TwojNick`.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await interaction.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : undefined);
+
+  if (!config.faceitApiKey) {
+    await interaction.editReply({
+      content: "Serwer nie ma skonfigurowanego klucza `FACEIT_API_KEY`.",
+    });
+    return;
+  }
+
+  const playerId = await ensureUserFaceitPlayerId(userLink, config.faceitApiKey);
+  if (!playerId) {
+    await interaction.editReply({
+      content:
+        `Nie znaleziono gracza **${userLink.faceitNick}** w FACEIT API. ` +
+        "Sprawdź pisownię i zaktualizuj nick przez `/link faceit_nick:TwojNick`.",
+    });
+    return;
+  }
+
+  const history = await fetchPlayerMatchHistory(playerId, config.faceitApiKey, {
+    game: "cs2",
+    limit: 5,
+  });
+
+  if (history.length === 0) {
+    await interaction.editReply({
+      content: `Brak ostatnich meczów CS2 dla gracza **${userLink.faceitNick}**.`,
+    });
+    return;
+  }
+
+  const activeItem = history.find((item) => isMatchPotentiallyActiveHistoryItem(item));
+  const selectedItem = activeItem || history[0];
+  const result = await analyzeMatchForCandidates(
+    selectedItem.match_id,
+    [userLink.faceitNick, playerId],
+    config.faceitApiKey
+  );
+
+  const embed = buildMatchEmbed({
+    matchDetails: result.matchDetails,
+    analysis: result.analysis,
+    statsMeta: result.statsMeta,
+    isUserTeamFirst: result.isUserTeamFirst,
+  });
+
+  const isLive = isMatchActiveStatus(result.matchDetails.status);
+  const headerText = isLive
+    ? `🔴 Aktywny mecz (${result.matchDetails.status}):`
+    : `🕒 Ostatni mecz (${result.matchDetails.status || "zakończony"}):`;
+
+  await interaction.editReply({
+    content: headerText,
+    embeds: [embed],
+  });
+}
+
+async function handleAutoCommand(interaction) {
+  const ephemeral = shouldReplyEphemeral(interaction);
+  const statusChoice = interaction.options.getString("status", true);
+  const enabled = statusChoice === "on";
+
+  const updated = await setUserAutoNotify(interaction.user.id, enabled);
+  if (!updated) {
+    await interaction.reply({
+      content: "Nie masz jeszcze powiązanego konta FACEIT. Najpierw użyj `/link faceit_nick:TwojNick`.",
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  await interaction.reply({
+    content: enabled
+      ? `✅ Automatyczne powiadomienia DM o nowych meczach dla **${updated.faceitNick}** zostały **włączone**.`
+      : `🔕 Automatyczne powiadomienia DM dla **${updated.faceitNick}** zostały **wyłączone** (nadal możesz używać \`/mecz\`).`,
+    ...(ephemeral ? { flags: MessageFlags.Ephemeral } : {}),
   });
 }
 
@@ -152,54 +283,52 @@ export function buildOnboardingEmbed(
   downloadUrl = (process.env.EXTENSION_DOWNLOAD_URL || config.extensionDownloadUrl || "").trim()
 ) {
   const effectiveUrl = (downloadUrl || "").trim() || DEFAULT_EXTENSION_DOWNLOAD_URL;
-  const downloadText = `Pobierz najnowszą paczkę wtyczki tutaj:\n${effectiveUrl}`;
 
   return new EmbedBuilder()
     .setColor(0xff5500)
     .setTitle("FACEIT Map Analyzer — Instrukcja startowa")
     .setDescription(
-      "Skonfiguruj wtyczkę w 2 minuty, aby automatycznie dostawać analizy map na DM po wejściu do lobby FACEIT."
+      "Korzystaj z analiz map CS2 **bez instalowania wtyczki** lub rozbuduj przeglądarkę o opcjonalną automatyzację lobby."
     )
     .addFields(
       {
-        name: "1. Jak to działa",
+        name: "1. Bez wtyczki (dla każdego)",
         value:
-          "Po wejściu do pokoju meczu na FACEIT wtyczka automatycznie wykrywa mecz, analizuje statystyki map (z ostatnich 30 meczów CS2 wszystkich 10 graczy) i wysyła gotowe rekomendacje pick/ban prosto na Twoje prywatne wiadomości (DM).",
+          "1. Wpisz `/link faceit_nick:TwojNick` (działa jako User-Install wszędzie albo tutaj w DM z botem).\n" +
+          "2. Gdy wejdziesz do nowego meczu na FACEIT, bot sam wykryje lobby i wyśle analizę map na Twoje DM.\n" +
+          "3. W dowolnej chwili możesz też użyć `/mecz` (ręczna analiza aktywnego/ostatniego meczu) lub `/auto on|off`.\n" +
+          "4. Jeśli bot nie może wysłać Ci DM bez wspólnego serwera, napisz do niego dowolną wiadomość prywatną.",
         inline: false,
       },
       {
-        name: "2. Pobranie wtyczki",
-        value: downloadText,
+        name: "2. Z wtyczką (opcjonalnie)",
+        value:
+          "Dla chętnych na natychmiastowe wykrycie lobby w przeglądarce oraz opcjonalne **Auto-accept** i **AutoMapBan** (AnalyzerBan / User Ban).\n" +
+          `Pobierz najnowszą paczkę wtyczki tutaj:\n${effectiveUrl}`,
         inline: false,
       },
       {
-        name: "3. Instalacja w przeglądarce (Chrome / Opera / Edge / Brave)",
+        name: "3. Instalacja opcjonalnej wtyczki (Chrome / Opera / Edge / Brave)",
         value:
           "1. Jeśli miałeś już wcześniej zainstalowaną starszą wersję wtyczki, **najpierw usuń ją** w menedżerze rozszerzeń (`chrome://extensions` lub `opera://extensions`).\n" +
           "2. Pobrany plik `.zip` **należy rozpakować** do osobnego folderu (przeglądarka nie wczyta samego archiwum `.zip`).\n" +
-          "3. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`).\n" +
-          "4. Włącz **Tryb dewelopera** (Developer mode).\n" +
-          "5. Kliknij **Załaduj rozpakowane** (Load unpacked) i wskaż rozpakowany folder zawierający plik `manifest.json`.",
+          "3. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`), włącz **Tryb dewelopera** i kliknij **Załaduj rozpakowane**, wskazując rozpakowany folder z `manifest.json`.",
         inline: false,
       },
       {
-        name: "4. Parowanie konta (/link)",
+        name: "4. Parowanie wtyczki tokenem (/link)",
         value:
-          "1. Wpisz komendę `/link faceit_nick:TwojNick` w dowolnym miejscu (aplikacja działa jako User-Install — nie trzeba dodawać bota na serwer) lub w DM z botem.\n" +
-          "2. Jeśli bot nie może wysłać Ci DM bez wspólnego serwera, napisz do niego dowolną wiadomość prywatną.\n" +
-          "3. Skopiuj wygenerowany 8-znakowy token, kliknij ikonę wtyczki, wklej go w pole **Token Discord (/link)** i kliknij **Zapisz**.",
+          "Po wpisaniu `/link faceit_nick:TwojNick` skopiuj wygenerowany 8-znakowy token, kliknij ikonę wtyczki w przeglądarce, wklej go w pole **Token Discord (/link)** i kliknij **Zapisz**.",
         inline: false,
       }
     )
-    .setFooter({ text: "FACEIT Map Analyzer • Wpisz /help w dowolnym momencie" })
+    .setFooter({ text: "FACEIT Map Analyzer • /link • /mecz • /auto • /help" })
     .setTimestamp();
 }
 
 async function handleHelpCommand(interaction) {
   const embed = buildOnboardingEmbed();
-  const shouldBeEphemeral =
-    interaction.inGuild() ||
-    interaction.context === InteractionContextType.PrivateChannel;
+  const shouldBeEphemeral = shouldReplyEphemeral(interaction);
 
   await interaction.reply(
     shouldBeEphemeral
@@ -226,22 +355,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  if (
-    interaction.commandName !== "config" &&
-    interaction.commandName !== "link" &&
-    interaction.commandName !== "help"
-  ) {
+  const handlers = {
+    config: handleConfigCommand,
+    link: handleLinkCommand,
+    mecz: handleMeczCommand,
+    auto: handleAutoCommand,
+    help: handleHelpCommand,
+  };
+
+  const handler = handlers[interaction.commandName];
+  if (!handler) {
     return;
   }
 
   try {
-    if (interaction.commandName === "config") {
-      await handleConfigCommand(interaction);
-    } else if (interaction.commandName === "link") {
-      await handleLinkCommand(interaction);
-    } else {
-      await handleHelpCommand(interaction);
-    }
+    await handler(interaction);
   } catch (error) {
     console.error(`[Discord] Błąd podczas obsługi /${interaction.commandName}:`, error);
     const errorPayload = {
@@ -361,25 +489,12 @@ export async function resolveTargetChannelId({ fallbackChannelId, guildId = null
   return fallbackChannelId || null;
 }
 
-/**
- * Sends a CS2 map veto analysis embed (TOP PICKI / NEUTRALNE / DO ZBANOWANIA)
- * directly via DM (when targetUserId is set) or to the configured Discord channel.
- */
-export async function sendMatchEmbed({
-  channelId,
-  guildId = null,
-  targetUserId = null,
+export function buildMatchEmbed({
   isUserTeamFirst = false,
   matchDetails,
   analysis,
   statsMeta,
 }) {
-  if (!isDiscordReady()) {
-    const error = new Error("Bot Discord nie jest jeszcze połączony lub brakuje DISCORD_TOKEN.");
-    error.statusCode = 503;
-    throw error;
-  }
-
   const { matchId, matchUrl, game, region, competitionName, faction1, faction2 } = matchDetails;
   const team1Label = truncate(faction1.name, 18);
   const team2Label = truncate(faction2.name, 18);
@@ -439,6 +554,36 @@ export async function sendMatchEmbed({
   if (matchUrl) {
     embed.setURL(matchUrl);
   }
+
+  return embed;
+}
+
+/**
+ * Sends a CS2 map veto analysis embed (TOP PICKI / NEUTRALNE / DO ZBANOWANIA)
+ * directly via DM (when targetUserId is set) or to the configured Discord channel.
+ */
+export async function sendMatchEmbed({
+  channelId,
+  guildId = null,
+  targetUserId = null,
+  isUserTeamFirst = false,
+  matchDetails,
+  analysis,
+  statsMeta,
+}) {
+  if (!isDiscordReady()) {
+    const error = new Error("Bot Discord nie jest jeszcze połączony lub brakuje DISCORD_TOKEN.");
+    error.statusCode = 503;
+    throw error;
+  }
+
+  const { matchId } = matchDetails;
+  const embed = buildMatchEmbed({
+    isUserTeamFirst,
+    matchDetails,
+    analysis,
+    statsMeta,
+  });
 
   if (targetUserId) {
     try {
