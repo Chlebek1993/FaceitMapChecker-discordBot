@@ -3,6 +3,7 @@ import {
   EmbedBuilder,
   Events,
   GatewayIntentBits,
+  InteractionContextType,
   MessageFlags,
   Partials,
   PermissionFlagsBits,
@@ -36,9 +37,9 @@ client.once(Events.ClientReady, async (readyClient) => {
 });
 
 async function handleConfigCommand(interaction) {
-  if (!interaction.inGuild() || !interaction.guildId) {
+  if (!interaction.inGuild() || !interaction.guildId || !interaction.guild) {
     await interaction.reply({
-      content: "Komenda `/config` może być używana tylko na serwerze Discord.",
+      content: "Komenda `/config` działa wyłącznie na serwerze Discord, do którego bot został dodany.",
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -119,8 +120,11 @@ async function handleLinkCommand(interaction) {
         `Tutaj będziesz otrzymywać prywatne analizy map po wejściu do lobby.\n` +
         `Twój token parowania: \`${token}\``,
     });
-  } catch {
+  } catch (error) {
     dmDelivered = false;
+    console.warn(
+      `[Discord][Link] Nie udało się wysłać powitalnego DM do ${interaction.user.id} (code=${error?.code ?? "-"}): ${error?.message}`
+    );
   }
 
   const statusLine = isNew
@@ -129,7 +133,8 @@ async function handleLinkCommand(interaction) {
 
   const dmNotice = dmDelivered
     ? "📩 Wysłano testową wiadomość powitalną na Twoje DM."
-    : "⚠️ **Uwaga:** Nie udało się wysłać wiadomości testowej na DM — prawdopodobnie masz zablokowane prywatne wiadomości od członków serwera. Odblokuj DM w ustawieniach prywatności serwera, aby bot mógł wysyłać Ci analizy.";
+    : "⚠️ **Uwaga:** Bot nie mógł wysłać do Ciebie wiadomości testowej na DM (brak wspólnego serwera z włączonymi DM lub brak wcześniejszej rozmowy z botem).\n" +
+      "👉 Kliknij profil bota -> **Wiadomość** i wyślij do niego dowolną wiadomość (albo użyj `/link` bezpośrednio w DM z botem), aby odblokować otrzymywanie analiz.";
 
   await interaction.editReply({
     content:
@@ -180,9 +185,9 @@ export function buildOnboardingEmbed(
       {
         name: "4. Parowanie konta (/link)",
         value:
-          "1. Wpisz komendę `/link faceit_nick:TwojNick` na serwerze lub tutaj w DM z botem.\n" +
-          "2. Skopiuj wygenerowany 8-znakowy token.\n" +
-          "3. Kliknij ikonę wtyczki w przeglądarce, wklej token w pole **Token Discord (/link)** i kliknij **Zapisz**.",
+          "1. Wpisz komendę `/link faceit_nick:TwojNick` w dowolnym miejscu (aplikacja działa jako User-Install — nie trzeba dodawać bota na serwer) lub w DM z botem.\n" +
+          "2. Jeśli bot nie może wysłać Ci DM bez wspólnego serwera, napisz do niego dowolną wiadomość prywatną.\n" +
+          "3. Skopiuj wygenerowany 8-znakowy token, kliknij ikonę wtyczki, wklej go w pole **Token Discord (/link)** i kliknij **Zapisz**.",
         inline: false,
       }
     )
@@ -192,11 +197,15 @@ export function buildOnboardingEmbed(
 
 async function handleHelpCommand(interaction) {
   const embed = buildOnboardingEmbed();
-  const replyOptions = interaction.inGuild()
-    ? { embeds: [embed], flags: MessageFlags.Ephemeral }
-    : { embeds: [embed] };
+  const shouldBeEphemeral =
+    interaction.inGuild() ||
+    interaction.context === InteractionContextType.PrivateChannel;
 
-  await interaction.reply(replyOptions);
+  await interaction.reply(
+    shouldBeEphemeral
+      ? { embeds: [embed], flags: MessageFlags.Ephemeral }
+      : { embeds: [embed] }
+  );
 }
 
 client.on(Events.MessageCreate, async (message) => {

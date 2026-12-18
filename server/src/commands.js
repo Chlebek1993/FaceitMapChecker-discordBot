@@ -1,10 +1,17 @@
-import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from "discord.js";
+import {
+  ApplicationIntegrationType,
+  ChannelType,
+  InteractionContextType,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+} from "discord.js";
 
 export const configCommand = new SlashCommandBuilder()
   .setName("config")
   .setDescription("Ustawia kanał tekstowy do wysyłania analiz meczów FACEIT.")
   .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-  .setDMPermission(false)
+  .setIntegrationTypes([ApplicationIntegrationType.GuildInstall])
+  .setContexts([InteractionContextType.Guild])
   .addChannelOption((option) =>
     option
       .setName("channel")
@@ -16,7 +23,15 @@ export const configCommand = new SlashCommandBuilder()
 export const linkCommand = new SlashCommandBuilder()
   .setName("link")
   .setDescription("Łączy Twoje konto Discord z nickiem FACEIT i generuje token do wtyczki.")
-  .setDMPermission(true)
+  .setIntegrationTypes([
+    ApplicationIntegrationType.GuildInstall,
+    ApplicationIntegrationType.UserInstall,
+  ])
+  .setContexts([
+    InteractionContextType.Guild,
+    InteractionContextType.BotDM,
+    InteractionContextType.PrivateChannel,
+  ])
   .addStringOption((option) =>
     option
       .setName("faceit_nick")
@@ -29,7 +44,15 @@ export const linkCommand = new SlashCommandBuilder()
 export const helpCommand = new SlashCommandBuilder()
   .setName("help")
   .setDescription("Pokazuje instrukcję pobrania, instalacji wtyczki i parowania konta.")
-  .setDMPermission(true);
+  .setIntegrationTypes([
+    ApplicationIntegrationType.GuildInstall,
+    ApplicationIntegrationType.UserInstall,
+  ])
+  .setContexts([
+    InteractionContextType.Guild,
+    InteractionContextType.BotDM,
+    InteractionContextType.PrivateChannel,
+  ]);
 
 export const slashCommands = [
   configCommand.toJSON(),
@@ -37,8 +60,13 @@ export const slashCommands = [
   helpCommand.toJSON(),
 ];
 
+export function getGuildSlashCommands() {
+  return slashCommands.map(({ integration_types, contexts, ...rest }) => rest);
+}
+
 /**
  * Registers slash commands via Discord Application API (globally or per guild).
+ * Global registration enables both GuildInstall and UserInstall contexts.
  */
 export async function registerSlashCommands(client, { guildId = null } = {}) {
   if (!client?.application) {
@@ -46,12 +74,17 @@ export async function registerSlashCommands(client, { guildId = null } = {}) {
   }
 
   if (guildId) {
-    const result = await client.application.commands.set(slashCommands, guildId);
+    const result = await client.application.commands.set(
+      getGuildSlashCommands(),
+      guildId
+    );
     console.log(`[Discord] Zarejestrowano ${result.size} komend(y) dla serwera ${guildId}.`);
     return result;
   }
 
   const result = await client.application.commands.set(slashCommands);
-  console.log(`[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /help.`);
+  console.log(
+    `[Discord] Zarejestrowano globalnie ${result.size} komend(y): /config, /link, /help (w tym User-Install).`
+  );
   return result;
 }
