@@ -69,7 +69,7 @@ export const autoCommand = new SlashCommandBuilder()
 
 export const helpCommand = new SlashCommandBuilder()
   .setName("help")
-  .setDescription("Pokazuje instrukcję działania bez wtyczki oraz opcjonalnej wtyczki.")
+  .setDescription("Pokazuje instrukcję korzystania z bota (/link, /mecz, /auto).")
   .setIntegrationTypes(USER_AND_GUILD_INTEGRATIONS)
   .setContexts(ALL_INTERACTION_CONTEXTS);
 

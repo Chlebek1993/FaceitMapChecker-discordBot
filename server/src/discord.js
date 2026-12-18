@@ -133,7 +133,7 @@ async function handleLinkCommand(interaction) {
   }
 
   const canonicalNick = resolvedPlayer?.nickname || faceitNick;
-  const { token, isNew, entry } = await upsertUserLink({
+  const { isNew, entry } = await upsertUserLink({
     discordUserId: interaction.user.id,
     discordUsername: interaction.user.username,
     faceitNick: canonicalNick,
@@ -146,7 +146,7 @@ async function handleLinkCommand(interaction) {
       content:
         `👋 Powiązano konto Discord z nickiem FACEIT **${canonicalNick}**!\n` +
         `Automatyczne powiadomienia o meczach (`/auto`): **${entry.autoNotify ? "ON" : "OFF"}**.\n` +
-        `Możesz korzystać z bota bez wtyczki (watcher w tle + komenda \`/mecz\`), albo opcjonalnie wkleić token do wtyczki: \`${token}\``,
+        `Gdy wejdziesz do nowego meczu na FACEIT, wyślę analizę map tutaj na DM. W dowolnej chwili możesz też użyć \`/mecz\`.`,
     });
   } catch (error) {
     dmDelivered = false;
@@ -157,7 +157,7 @@ async function handleLinkCommand(interaction) {
 
   const statusLine = isNew
     ? `✅ Powiązano konto z nickiem **${canonicalNick}**!`
-    : `✅ Zaktualizowano powiązanie dla nicku **${canonicalNick}** (zachowano token):`;
+    : `✅ Zaktualizowano powiązanie dla nicku **${canonicalNick}**:`;
 
   const playerNote = resolvedPlayer?.player_id
     ? `🎮 Zweryfikowano profil FACEIT (\`${resolvedPlayer.player_id}\`) • auto-powiadomienia: **${entry.autoNotify ? "włączone" : "wyłączone"}** (\`/auto on|off\`).`
@@ -172,8 +172,7 @@ async function handleLinkCommand(interaction) {
     content:
       `${statusLine}\n` +
       `${playerNote}\n\n` +
-      `**Bez wtyczki:** po wejściu do nowego meczu otrzymasz analizę map na DM (w dowolnej chwili działa też \`/mecz\`).\n` +
-      `**Z wtyczką (opcjonalnie):** token parowania \`${token}\`\n\n` +
+      `Po wejściu do nowego meczu otrzymasz analizę map na DM (w dowolnej chwili działa też \`/mecz\`).\n\n` +
       `${dmNotice}`,
   });
 }
@@ -276,49 +275,32 @@ async function handleAutoCommand(interaction) {
   });
 }
 
-const DEFAULT_EXTENSION_DOWNLOAD_URL =
-  "https://github.com/Chlebek1993/FaceitMapChecker-discordBot/releases/latest";
-
-export function buildOnboardingEmbed(
-  downloadUrl = (process.env.EXTENSION_DOWNLOAD_URL || config.extensionDownloadUrl || "").trim()
-) {
-  const effectiveUrl = (downloadUrl || "").trim() || DEFAULT_EXTENSION_DOWNLOAD_URL;
-
+export function buildOnboardingEmbed() {
   return new EmbedBuilder()
     .setColor(0xff5500)
-    .setTitle("FACEIT Map Analyzer — Instrukcja startowa")
+    .setTitle("FACEIT Map Analyzer — Instrukcja bota")
     .setDescription(
-      "Korzystaj z analiz map CS2 **bez instalowania wtyczki** lub rozbuduj przeglądarkę o opcjonalną automatyzację lobby."
+      "Bot automatycznie analizuje statystyki map CS2 z ostatnich 30 meczów wszystkich 10 graczy i podpowiada picki oraz bany."
     )
     .addFields(
       {
-        name: "1. Bez wtyczki (dla każdego)",
+        name: "1. Powiązanie konta (/link)",
         value:
-          "1. Wpisz `/link faceit_nick:TwojNick` (działa jako User-Install wszędzie albo tutaj w DM z botem).\n" +
-          "2. Gdy wejdziesz do nowego meczu na FACEIT, bot sam wykryje lobby i wyśle analizę map na Twoje DM.\n" +
-          "3. W dowolnej chwili możesz też użyć `/mecz` (ręczna analiza aktywnego/ostatniego meczu) lub `/auto on|off`.\n" +
-          "4. Jeśli bot nie może wysłać Ci DM bez wspólnego serwera, napisz do niego dowolną wiadomość prywatną.",
+          "Wpisz `/link faceit_nick:TwojNick` (bot działa jako aplikacja User-Install wszędzie na Discordzie lub w prywatnej rozmowie z botem).\n" +
+          "Jeśli nie dzielisz z botem żadnego serwera i nie dostajesz DM, napisz do niego dowolną wiadomość prywatną, aby otworzyć czat.",
         inline: false,
       },
       {
-        name: "2. Z wtyczką (opcjonalnie)",
+        name: "2. Automatyczne powiadomienia (/auto)",
         value:
-          "Dla chętnych na natychmiastowe wykrycie lobby w przeglądarce oraz opcjonalne **Auto-accept** i **AutoMapBan** (AnalyzerBan / User Ban).\n" +
-          `Pobierz najnowszą paczkę wtyczki tutaj:\n${effectiveUrl}`,
+          "Po powiązaniu konta bot sam wykrywa Twoje nowe mecze na FACEIT i wysyła gotową analizę map prosto na DM.\n" +
+          "Możesz w każdej chwili przełączyć powiadomienia komendą `/auto status:on` lub `/auto status:off`.",
         inline: false,
       },
       {
-        name: "3. Instalacja opcjonalnej wtyczki (Chrome / Opera / Edge / Brave)",
+        name: "3. Ręczna analiza w dowolnym momencie (/mecz)",
         value:
-          "1. Jeśli miałeś już wcześniej zainstalowaną starszą wersję wtyczki, **najpierw usuń ją** w menedżerze rozszerzeń (`chrome://extensions` lub `opera://extensions`).\n" +
-          "2. Pobrany plik `.zip` **należy rozpakować** do osobnego folderu (przeglądarka nie wczyta samego archiwum `.zip`).\n" +
-          "3. Otwórz stronę rozszerzeń (`chrome://extensions`, `opera://extensions`, `edge://extensions` lub `brave://extensions`), włącz **Tryb dewelopera** i kliknij **Załaduj rozpakowane**, wskazując rozpakowany folder z `manifest.json`.",
-        inline: false,
-      },
-      {
-        name: "4. Parowanie wtyczki tokenem (/link)",
-        value:
-          "Po wpisaniu `/link faceit_nick:TwojNick` skopiuj wygenerowany 8-znakowy token, kliknij ikonę wtyczki w przeglądarce, wklej go w pole **Token Discord (/link)** i kliknij **Zapisz**.",
+          "Wpisz `/mecz`, aby natychmiast sprawdzić swój aktualny (lub ostatni) mecz CS2 na FACEIT wraz z wyliczeniem przewagi dla Twojej drużyny.",
         inline: false,
       }
     )
