@@ -75,6 +75,8 @@ export async function handleFaceitWebhook(req, res) {
   const dataNode = body.payload || body.data || body;
   const matchId = String(dataNode?.id || dataNode?.match_id || "").trim();
 
+  console.log(`[Webhook] Otrzymano event=${eventName || "-"} matchId=${matchId || "-"}`);
+
   if (eventName && !SUPPORTED_MATCH_EVENTS.has(eventName)) {
     return res.status(200).json({ ok: true, ignored: true, event: eventName });
   }

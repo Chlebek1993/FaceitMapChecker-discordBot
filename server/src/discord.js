@@ -271,6 +271,11 @@ async function handleMeczCommand(interaction) {
   });
 
   const isLive = isMatchActiveStatus(result.matchDetails.status);
+  console.log(
+    `[Discord][Mecz] user=${interaction.user.id} nick=${userLink.faceitNick} ` +
+    `matchId=${selectedItem.match_id} historyStatus=${selectedItem.status || "-"} ` +
+    `matchStatus=${result.matchDetails.status || "-"} isLive=${isLive}`
+  );
   const headerText = isLive
     ? t(lang, "meczLiveHeader", { status: result.matchDetails.status })
     : t(lang, "meczLastHeader", { status: result.matchDetails.status });

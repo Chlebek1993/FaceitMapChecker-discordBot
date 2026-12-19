@@ -185,19 +185,41 @@ export async function fetchPlayersStatsBatch(players, apiKey, { limit = DEFAULT_
 }
 
 export const ACTIVE_MATCH_STATUSES = new Set([
+  "CREATED",
+  "WAITING",
+  "CAPTAIN_PICK",
+  "CHECK_IN",
   "VOTING",
   "CONFIGURING",
   "READY",
+  "WARMUP",
   "ONGOING",
-  "CAPTAIN_PICK",
-  "CHECK_IN",
+  "LIVE",
+  "IN_PROGRESS",
+  "STARTED",
+  "PLAYING",
+  "PAUSED",
+  "MANUAL_RESULT",
+]);
+
+const TERMINAL_MATCH_STATUSES = new Set([
+  "FINISHED",
+  "CANCELLED",
+  "ABORTED",
+  "WALKOVER",
+  "COMPLETED",
+  "ENDED",
 ]);
 
 export function isMatchActiveStatus(status) {
   if (typeof status !== "string") {
     return false;
   }
-  return ACTIVE_MATCH_STATUSES.has(status.trim().toUpperCase());
+  const normalized = status.trim().toUpperCase();
+  if (!normalized || TERMINAL_MATCH_STATUSES.has(normalized)) {
+    return false;
+  }
+  return ACTIVE_MATCH_STATUSES.has(normalized) || !TERMINAL_MATCH_STATUSES.has(normalized);
 }
 
 export function isMatchPotentiallyActiveHistoryItem(item) {
@@ -206,11 +228,13 @@ export function isMatchPotentiallyActiveHistoryItem(item) {
   }
   const normalizedStatus =
     typeof item.status === "string" ? item.status.trim().toUpperCase() : "";
-  if (isMatchActiveStatus(normalizedStatus)) {
+  if (TERMINAL_MATCH_STATUSES.has(normalizedStatus)) {
+    return false;
+  }
+  if (ACTIVE_MATCH_STATUSES.has(normalizedStatus)) {
     return true;
   }
-  const terminalStatuses = new Set(["FINISHED", "CANCELLED", "ABORTED", "WALKOVER"]);
-  return !item.finished_at && !terminalStatuses.has(normalizedStatus);
+  return !item.finished_at;
 }
 
 /**

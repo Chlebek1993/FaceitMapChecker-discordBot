@@ -22,6 +22,7 @@ const RATE_LIMIT_BACKOFF_MS = 60 * 1000;
 const FAILED_DM_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
 
 const failedDmAttempts = new Map();
+const lastObservedHistoryByPlayer = new Map();
 let timer = null;
 let stopped = true;
 
@@ -87,6 +88,20 @@ export async function processWatchedUser(user, apiKey = config.faceitApiKey) {
     game: "cs2",
     limit: 3,
   });
+
+  const latestItem = history[0] || null;
+  if (latestItem?.match_id) {
+    const signature = `${latestItem.match_id}:${latestItem.status || "-"}:${latestItem.finished_at || 0}`;
+    if (lastObservedHistoryByPlayer.get(playerId) !== signature) {
+      lastObservedHistoryByPlayer.set(playerId, signature);
+      console.log(
+        `[Watcher] Najnowszy wpis /history dla ${user.faceitNick} (${playerId}): ` +
+        `matchId=${latestItem.match_id} status=${latestItem.status || "-"} ` +
+        `finished_at=${latestItem.finished_at || 0} potentiallyActive=${isMatchPotentiallyActiveHistoryItem(latestItem)}`
+      );
+    }
+  }
+
   for (const item of history) {
     if (item?.match_id && isMatchPotentiallyActiveHistoryItem(item) && !seenIds.has(item.match_id)) {
       seenIds.add(item.match_id);
